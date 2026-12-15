@@ -5,9 +5,9 @@
 
 ## 当前阶段与验证基线
 
-- **阶段**：Phase 3 全量完成（3A~3D），底座闭环已通
+- **阶段**：Phase 4 完成，poe_ninja 插头已实现并接入底座
 - **环境**：Conda `EyeWizard` / Python 3.11
-- **验证基线**：`conda run -n EyeWizard --no-capture-output pytest -v`（78 passed）
+- **验证基线**：`conda run -n EyeWizard --no-capture-output pytest -v`（87 passed）
 
 ---
 
@@ -15,27 +15,22 @@
 
 | Phase | 产出 | 状态 |
 |-------|------|------|
-| Phase 0 | 目录骨架 + `.gitignore` + `.clineignore` | ✅ |
-| Phase 1 | `tools/fetch_sample.py` + `tools/slim_json.py` | ✅ |
-| Phase 2A | `AGENTS.md` + `HANDOFF.md` | ✅ |
-| Phase 2B | `contracts.py` + `config/sites.yaml` | ✅ |
-| Phase 3A | `registry.py` + `settings.yaml` + `.env.example` + `pyproject.toml` | ✅ 11 tests |
-| Phase 3B | `validator.py` + `storage.py` (WAL) | ✅ 27 tests |
-| Phase 3C | `http_client.py` + `notifier.py` | ✅ 21 tests |
-| Phase 3D | `scheduler.py` + `main.py` (CLI 闭环) | ✅ 19 tests |
-| Git | 仓库已初始化，首次提交完成 | ✅ |
+| Phase 0~2B | 目录骨架 + 工具链 + 契约 + 配置 | ✅ |
+| Phase 3A~3D | 底座全量（registry/validator/storage/http_client/notifier/scheduler/main） | ✅ 78 tests |
+| Phase 4 | `poe_ninja.py` 插头实现 + `test_poe_ninja.py` 离线单测 | ✅ 9 tests |
+| 配置更新 | `sites.yaml` 迁移至 poe2 API（Conquerors of Wraeclast） | ✅ |
 
 ---
 
 ## 当前卡点 / 待决事项
 
-- `src/sites/poe_ninja.py` 仍为空占位，待实现真实插头逻辑。
-- 尚无真实数据采集验证（需联网测试）。
+- poe.ninja 被 Cloudflare 保护，当前无 Cookie 可直连 API；`--once` 真实采集需先在浏览器过盾后写入 Cookie 文件。
+- 样本数据已抓取至 `workspace/clean/poe_ninja_currency.json`（2KB）供离线解析验证。
 
 ---
 
 ## 下个窗口的第一步
 
-> **Phase 4**：实现 `src/sites/poe_ninja.py` 真实插头（fetch_raw + parse），
-> 用 `tools/fetch_sample.py` 抓样本 → `tools/slim_json.py` 瘦身 → 编写 `tests/test_poe_ninja.py` 离线解析单测。
-> 开工前先读 `AGENTS.md` 路由表，按"新增网站插头"场景只读必要文件。
+> 1. 若需真实采集：浏览器打开 poe.ninja → 过 Cloudflare 验证 → 复制 Cookie → 写入 `data/cookies/poe_ninja.txt` → 配置 `sites.yaml` 的 `cookie_file`
+> 2. 运行 `conda run -n EyeWizard python -m src.main --once --site poe_ninja` 验证真实采集闭环
+> 3. 或扩展新站点插头（复制 `_template.py` 骨架 → 实现 fetch_raw/parse → 编写离线单测）

@@ -47,8 +47,8 @@ class TestSettingsLoading:
         assert cfg.enabled is True
         assert cfg.interval_seconds == 900
         assert cfg.min_expected_records == 20
-        assert cfg.params["league"] == "Standard"
-        assert cfg.params["overview_types"] == ["Currency"]
+        assert cfg.params["league"] == "Conquerors of Wraeclast"
+        assert cfg.params["type"] == "Currency"
 
 
 class TestSiteConfigValidation:
