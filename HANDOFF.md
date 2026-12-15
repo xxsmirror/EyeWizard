@@ -5,9 +5,10 @@
 
 ## 当前阶段与验证基线
 
-- **阶段**：Phase 4 完成，poe_ninja 插头已实现并接入底座
+- **阶段**：Phase 0~4 薄底座 + poe_ninja 首站插头全部验收通过（Phase 4 修订版收工）
 - **环境**：Conda `EyeWizard` / Python 3.11
-- **验证基线**：`conda run -n EyeWizard --no-capture-output pytest -v`（87 passed）
+- **验证基线**：`conda run -n EyeWizard --no-capture-output python -m pytest -v`（95 passed）
+- **真机演习**：`python -m src.main --once --site poe_ninja --dry-run` → 200 OK，valid=53 / rejected=0，零写库
 
 ---
 
@@ -16,21 +17,23 @@
 | Phase | 产出 | 状态 |
 |-------|------|------|
 | Phase 0~2B | 目录骨架 + 工具链 + 契约 + 配置 | ✅ |
-| Phase 3A~3D | 底座全量（registry/validator/storage/http_client/notifier/scheduler/main） | ✅ 78 tests |
-| Phase 4 | `poe_ninja.py` 插头实现 + `test_poe_ninja.py` 离线单测 | ✅ 9 tests |
-| 配置更新 | `sites.yaml` 迁移至 poe2 API（Conquerors of Wraeclast） | ✅ |
+| Phase 3A~3D | 底座全量（registry/validator/storage/http_client/notifier/scheduler/main） | ✅ |
+| Phase 4（修订版） | poe_ninja 插头（fetch_raw/parse）+ 契约验收 + 离线单测 + `_template.py` 黄金样板 | ✅ 95 tests |
+
+- 配置：`sites.yaml` 已迁移 poe2 API（`endpoint_url` + `league` + `overview_types: ["Currency"]`）
+- 样本：`workspace/clean/poe_ninja_currency.json` → `tests/fixtures/`（脱敏迷你样本，离线解析依据）
 
 ---
 
 ## 当前卡点 / 待决事项
 
-- poe.ninja 被 Cloudflare 保护，当前无 Cookie 可直连 API；`--once` 真实采集需先在浏览器过盾后写入 Cookie 文件。
-- 样本数据已抓取至 `workspace/clean/poe_ninja_currency.json`（2KB）供离线解析验证。
+- **无阻塞卡点**：poe.ninja 接口实测直连 200 OK（Cloudflare 不再拦截，无需 Cookie 即可采集）。
+- 环境备忘：`pytest` 已按 pyproject dev 依赖装回 EyeWizard 环境。
 
 ---
 
 ## 下个窗口的第一步
 
-> 1. 若需真实采集：浏览器打开 poe.ninja → 过 Cloudflare 验证 → 复制 Cookie → 写入 `data/cookies/poe_ninja.txt` → 配置 `sites.yaml` 的 `cookie_file`
-> 2. 运行 `conda run -n EyeWizard python -m src.main --once --site poe_ninja` 验证真实采集闭环
-> 3. 或扩展新站点插头（复制 `_template.py` 骨架 → 实现 fetch_raw/parse → 编写离线单测）
+> 1. 扩展新站点插头：复制 `src/sites/_template.py` → 实现 `fetch_raw`/`parse` → `config/sites.yaml` 注册 → 编写离线单测（fake client 验证参数、fixture 验证解析、`validate_records` 安检）。
+> 2. 新插件自动被 `tests/test_contracts.py` 契约验收覆盖，无需改底座。
+> 3. 真实采集闭环已可用：`conda run -n EyeWizard python -m src.main --once --site poe_ninja`。

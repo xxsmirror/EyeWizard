@@ -48,7 +48,8 @@ class TestSettingsLoading:
         assert cfg.interval_seconds == 900
         assert cfg.min_expected_records == 20
         assert cfg.params["league"] == "Conquerors of Wraeclast"
-        assert cfg.params["type"] == "Currency"
+        assert cfg.params["overview_types"] == ["Currency"]
+        assert cfg.params["endpoint_url"].endswith("/economy/exchange/current/overview")
 
 
 class TestSiteConfigValidation:

@@ -11,9 +11,9 @@ sites:
     min_expected_records: 20
     cookie_file: null
     params:
-      base_url: "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+      endpoint_url: "https://poe.ninja/poe2/api/economy/exchange/current/overview"
       league: "Conquerors of Wraeclast"
-      type: "Currency"
+      overview_types: ["Currency"]
 
 # ── 扩站示例（复制本段取消注释即可）──────────────────────
 # _example_site:
