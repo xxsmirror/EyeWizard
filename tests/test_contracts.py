@@ -1,0 +1,1 @@
+# test_contracts.py - 通用契约测试

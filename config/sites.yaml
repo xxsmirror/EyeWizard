@@ -1,0 +1,31 @@
+# sites.yaml - 站点注册表与开关
+# 修改开关/频率/赛季无需改代码，严禁在此写入真实 Cookie 或密钥。
+
+sites:
+  poe_ninja:
+    enabled: true
+    interval_seconds: 900
+    min_delay_seconds: 2.0
+    jitter_seconds: 1.0
+    timeout_seconds: 15.0
+    min_expected_records: 20
+    cookie_file: null
+    params:
+      base_url: "https://poe.ninja/api/data"
+      league: "Standard"
+      overview_types:
+        - "Currency"
+
+# ── 扩站示例（复制本段取消注释即可）──────────────────────
+# _example_site:
+#   enabled: true
+#   interval_seconds: 600
+#   min_delay_seconds: 3.0
+#   jitter_seconds: 2.0
+#   timeout_seconds: 20.0
+#   min_expected_records: 10
+#   cookie_file: "data/cookies/example_site.txt"
+#   params:
+#     base_url: "https://example.com/api"
+#     league: "Standard"
+#     extra_param: "value"

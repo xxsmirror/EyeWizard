@@ -1,0 +1,29 @@
+# ===== 运行数据（物理屏蔽，防止 AI 读取大文件浪费 Token）=====
+workspace/raw/
+data/eyewizard.db
+data/cookies/
+logs/
+
+# ===== Python 缓存 =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# ===== 环境变量与密钥 =====
+.env
+
+# ===== IDE / Editor =====
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/

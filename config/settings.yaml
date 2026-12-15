@@ -1,0 +1,27 @@
+# settings.yaml — 全局底座配置（5 个顶级分组）
+# 所有值为合理默认值，按需调整；路径均为相对项目根的相对路径。
+
+storage:
+  db_path: "data/eyewizard.db"   # SQLite 数据库路径
+  busy_timeout_ms: 5000          # 数据库忙碌等待超时（毫秒）
+
+http:
+  default_user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+  max_retries: 2                 # 最大重试次数
+  backoff_base_seconds: 1.5      # 指数退避基准秒数
+  cooldown_seconds: 1800         # 全局冷却时间（秒）
+  proxy: null                    # HTTP 代理地址（null = 直连）
+
+logging:
+  level: "INFO"                  # 日志级别
+  log_file: "logs/eyewizard.log" # 日志文件路径
+  max_bytes: 5242880             # 单日志文件最大字节数（5 MB）
+  backup_count: 3                # 日志轮转保留份数
+
+notifier:
+  enabled: true                  # 是否启用通知
+  console: true                  # 是否输出到控制台
+  webhook_env_var: "EYEWIZARD_WEBHOOK_URL"  # Webhook URL 环境变量名
+
+scheduler:
+  tick_seconds: 10               # 调度器心跳间隔（秒）

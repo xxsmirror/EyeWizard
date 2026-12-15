@@ -1,0 +1,1 @@
+# ARCHITECTURE.md - 数据流边界 + 避坑否决账本

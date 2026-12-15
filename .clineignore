@@ -1,0 +1,18 @@
+# .clineignore - 物理屏蔽大文件目录（防止 AI 工具读取大文件消耗 Token）
+
+# 原始脏数据（体积巨大，AI 绝对禁止读取）
+workspace/raw/**/*
+
+# 本地数据库与 Cookie（不含 .gitignore，仅 .clineignore 拦截）
+data/eyewizard.db
+data/eyewizard.db-journal
+data/eyewizard.db-wal
+data/eyewizard.db-shm
+data/cookies/**/*
+
+# 日志
+logs/**/*
+
+# Python 字节码缓存
+**/__pycache__/**/*
+*.pyc
