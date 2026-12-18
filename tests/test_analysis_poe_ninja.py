@@ -18,10 +18,16 @@ from src.analysis.poe_ninja import (
     compute_change_pct,
     find_baseline_record,
     generate_sparkline,
+    load_zh_map,
     open_readonly_db,
+    pad_left,
+    pad_right,
     render,
+    translate_name,
+    _format_price,
     _parse_window,
     _parse_ts,
+    display_width,
 )
 
 # ─── 测试辅助 ───
@@ -416,4 +422,297 @@ class TestAnalyzeEndToEnd:
         result = analyze(db_conn, window_str="24h")
         chaos_item = [i for i in result.change_items if i.item_key == "chaos"][0]
         assert chaos_item.exalted_equivalent == pytest.approx(13.6, rel=0.01)
+
+
+
+# ─── 10. 中文映射字典加载 ───
+
+class TestLoadZhMap:
+    """测试 load_zh_map：主字典生效、人工补丁覆盖、文件缺失降级。"""
+
+    def test_main_dict_loaded(self, tmp_path):
+        """主字典正常加载。"""
+        import json
+        zh_file = tmp_path / "zh_map.json"
+        zh_file.write_text(
+            json.dumps({"Divine Orb": "神圣石", "Exalted Orb": "崇高石"}),
+            encoding="utf-8",
+        )
+        result = load_zh_map(zh_file, None)
+        assert result["Divine Orb"] == "神圣石"
+        assert result["Exalted Orb"] == "崇高石"
+
+    def test_override_overrides_main(self, tmp_path):
+        """人工补丁覆盖主字典同名键。"""
+        import json
+        zh_file = tmp_path / "zh_map.json"
+        zh_file.write_text(
+            json.dumps({"Divine Orb": "神圣石", "Exalted Orb": "崇高石"}),
+            encoding="utf-8",
+        )
+        override_file = tmp_path / "override.json"
+        override_file.write_text(
+            json.dumps({"Exalted Orb": "崇高神石"}),
+            encoding="utf-8",
+        )
+        result = load_zh_map(zh_file, override_file)
+        assert result["Divine Orb"] == "神圣石"
+        assert result["Exalted Orb"] == "崇高神石"
+
+    def test_missing_file_returns_empty(self, tmp_path):
+        """文件不存在时静默降级为空字典。"""
+        result = load_zh_map(tmp_path / "nonexist.json", None)
+        assert result == {}
+
+    def test_invalid_json_returns_empty(self, tmp_path):
+        """JSON 格式异常时静默降级。"""
+        bad_file = tmp_path / "bad.json"
+        bad_file.write_text("not valid json {{{", encoding="utf-8")
+        result = load_zh_map(bad_file, None)
+        assert result == {}
+
+    def test_both_missing(self, tmp_path):
+        """两个文件均不存在时返回空字典。"""
+        result = load_zh_map(None, None)
+        assert result == {}
+
+
+# ─── 11. 通货名翻译 ───
+
+class TestTranslateName:
+    """测试 translate_name：精确匹配、大小写不敏感、英文兜底。"""
+
+    def test_exact_match(self):
+        """精确匹配。"""
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石"}
+        assert translate_name("Divine Orb", zh_map) == "神圣石"
+        assert translate_name("Exalted Orb", zh_map) == "崇高石"
+
+    def test_case_insensitive(self):
+        """大小写不敏感匹配。"""
+        zh_map = {"Divine Orb": "神圣石"}
+        assert translate_name("divine orb", zh_map) == "神圣石"
+        assert translate_name("DIVINE ORB", zh_map) == "神圣石"
+
+    def test_fallback_to_english(self):
+        """未命中时原样保留英文。"""
+        zh_map = {"Divine Orb": "神圣石"}
+        assert translate_name("Chaos Orb", zh_map) == "Chaos Orb"
+
+    def test_empty_map(self):
+        """空字典时返回英文原名。"""
+        assert translate_name("Divine Orb", {}) == "Divine Orb"
+
+    def test_en_mode_forces_english(self):
+        """en_mode=True 强制返回英文。"""
+        zh_map = {"Divine Orb": "神圣石"}
+        assert translate_name("Divine Orb", zh_map, en_mode=True) == "Divine Orb"
+
+
+# ─── 12. --item 中文模糊搜索 ───
+
+class TestItemFilterChinese:
+    """测试 --item 支持中文译名模糊搜索与英文搜索。"""
+
+    def test_chinese_search(self, db_conn):
+        """搜索中文译名 '混沌' 命中 chaos。"""
+        _seed_standard_data(db_conn)
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+        result = analyze(db_conn, window_str="24h", item_filter="混沌", zh_map=zh_map)
+        assert len(result.change_items) == 1
+        assert result.change_items[0].item_key == "chaos"
+
+    def test_chinese_search_divine(self, db_conn):
+        """搜索 '神圣' 命中 divine（但 divine 不出现在榜单中）。"""
+        _seed_standard_data(db_conn)
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+        result = analyze(db_conn, window_str="24h", item_filter="神圣", zh_map=zh_map)
+        assert len(result.change_items) == 0
+
+    def test_english_search_still_works(self, db_conn):
+        """英文 item_key 搜索仍然正常。"""
+        _seed_standard_data(db_conn)
+        result = analyze(db_conn, window_str="24h", item_filter="chaos")
+        assert len(result.change_items) == 1
+        assert result.change_items[0].item_key == "chaos"
+
+    def test_english_name_search(self, db_conn):
+        """英文 item_name 搜索命中。"""
+        _seed_standard_data(db_conn)
+        result = analyze(db_conn, window_str="24h", item_filter="exalted orb", min_value=0)
+        assert len(result.change_items) == 1
+        assert result.change_items[0].item_key == "exalted"
+
+
+# ─── 13. --en 开关 ───
+
+class TestEnMode:
+    """测试 --en 开关：切回英文展示。"""
+
+    def test_en_mode_shows_english(self, db_conn):
+        """en_mode=True 时 ChangeItem.item_name 为英文原名。"""
+        _seed_standard_data(db_conn)
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+        result = analyze(db_conn, window_str="24h", zh_map=zh_map, en_mode=True)
+        for item in result.change_items:
+            assert item.item_name in ("Exalted Orb", "Chaos Orb")
+
+    def test_default_shows_chinese(self, db_conn):
+        """默认模式（en_mode=False）显示中文译名。"""
+        _seed_standard_data(db_conn)
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+        result = analyze(db_conn, window_str="24h", zh_map=zh_map, en_mode=False, min_value=0)
+        names = {item.item_name for item in result.change_items}
+        assert "崇高石" in names
+        assert "混沌石" in names
+
+    def test_en_mode_exchange_rates(self):
+        """en_mode=True 时汇率看板标题用英文。"""
+        latest = {
+            "exalted": PriceRecord("exalted", "Exalted Orb", 0.003835, "Divine Orb", LATEST_TS),
+            "chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS),
+        }
+        rates = build_exchange_rates(latest, {}, en_mode=True)
+        assert "Divine" in rates[0].label
+        assert "Exalted" in rates[0].label
+
+    def test_default_exchange_rates_chinese(self):
+        """默认模式汇率看板用中文（需 zh_map）。"""
+        latest = {
+            "exalted": PriceRecord("exalted", "Exalted Orb", 0.003835, "Divine Orb", LATEST_TS),
+            "chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS),
+        }
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+        rates = build_exchange_rates(latest, {}, zh_map=zh_map, en_mode=False)
+        assert "神圣石" in rates[0].label
+        assert "崇高石" in rates[0].label
+
+
+# ─── 14. 显示宽度与等宽补齐 ───
+
+class TestDisplayWidth:
+    """测试 display_width 与 pad_right / pad_left 等宽对齐。"""
+
+    def test_pure_english(self):
+        """纯英文：每字符占 1 格。"""
+        assert display_width("Hello") == 5
+        assert display_width("Chaos Orb") == 9
+
+    def test_pure_chinese(self):
+        """纯中文：每字符占 2 格。"""
+        assert display_width("神圣石") == 6
+        assert display_width("混沌石") == 6
+
+    def test_mixed(self):
+        """中英混排：英文 1 格 + 中文 2 格。"""
+        assert display_width("Divine 神圣石") == 13
+
+    def test_pad_right_english(self):
+        """左对齐补齐纯英文。"""
+        assert pad_right("Hi", 5) == "Hi   "
+        assert display_width(pad_right("Hi", 5)) == 5
+
+    def test_pad_right_chinese(self):
+        """左对齐补齐纯中文。"""
+        assert pad_right("神圣石", 10) == "神圣石    "
+        assert display_width(pad_right("神圣石", 10)) == 10
+
+    def test_pad_left_english(self):
+        """右对齐补齐纯英文。"""
+        assert pad_left("Hi", 5) == "   Hi"
+        assert display_width(pad_left("Hi", 5)) == 5
+
+    def test_pad_left_chinese(self):
+        """右对齐补齐纯中文。"""
+        result = pad_left("混沌石", 10)
+        assert display_width(result) == 10
+        assert result.endswith("混沌石")
+
+    def test_mixed_alignment(self):
+        """中英混排等宽对齐：补齐后显示宽度一致。"""
+        en_text = "Chaos Orb"
+        zh_text = "混沌石"
+        target = max(display_width(en_text), display_width(zh_text)) + 2
+        en_padded = pad_right(en_text, target)
+        zh_padded = pad_right(zh_text, target)
+        assert display_width(en_padded) == display_width(zh_padded) == target
+
+
+# ─── 15. Price(Div) 自适应小数位 ───
+
+class TestFormatPrice:
+    """测试 _format_price 自适应小数位边界。"""
+
+    def test_large_value(self):
+        """value >= 10: 保留 2 位小数。"""
+        assert _format_price(1221.0) == "1221.00"
+        assert _format_price(328.1) == "328.10"
+
+    def test_medium_value(self):
+        """0.1 <= value < 10: 保留 4 位小数。"""
+        assert _format_price(2.17) == "2.1700"
+        assert _format_price(0.2592) == "0.2592"
+
+    def test_small_value(self):
+        """value < 0.1: 保留 6 位小数。"""
+        assert _format_price(0.003835) == "0.003835"
+        assert _format_price(0.05) == "0.050000"
+
+    def test_boundary_10(self):
+        """边界值 10：归入 2 位小数。"""
+        assert _format_price(10.0) == "10.00"
+
+    def test_boundary_0_1(self):
+        """边界值 0.1：归入 4 位小数。"""
+        assert _format_price(0.1) == "0.1000"
+
+
+
+# ─── 16. 回归测试：--item 不影响汇率看板 ───
+
+class TestItemFilterDoesNotBreakExchange:
+    """传 --item 时汇率看板与 Exalted 折算依然正常。"""
+
+    def test_item_filter_keeps_exchange_rates(self, db_conn):
+        """--item 混沌 时汇率看板仍显示数值，榜单 Exalted 列仍有折算。"""
+        _seed_standard_data(db_conn)
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+        result = analyze(
+            db_conn, window_str="24h", min_value=0,
+            item_filter="混沌", zh_map=zh_map,
+        )
+        # 汇率看板正常（不受筛选影响）
+        assert len(result.exchange_rates) == 2
+        assert "崇高石" in result.exchange_rates[0].label
+        assert "N/A" not in result.exchange_rates[0].label
+        # 榜单只有 chaos，但 Exalted 折算列仍有数值
+        assert len(result.change_items) == 1
+        assert result.change_items[0].item_key == "chaos"
+        assert result.change_items[0].exalted_equivalent is not None
+        assert result.change_items[0].exalted_equivalent > 0
+
+
+# ─── 17. 回归测试：撇号规范化匹配 ───
+
+class TestApostropheNormalization:
+    """字典键省略撇号时仍能匹配带撇号的 item_name。"""
+
+    def test_architects_orb(self):
+        """字典键 'Architects Orb' 匹配 'Architect's Orb'。"""
+        zh_map = {"Architects Orb": "建筑师之球"}
+        assert translate_name("Architect's Orb", zh_map) == "建筑师之球"
+
+    def test_hinekoras_lock(self):
+        """字典键 'Hinekora's Lock' 匹配 'Hinekora's Lock'（精确）和省略撇号形式。"""
+        zh_map = {"Hinekora's Lock": "希纳克拉之锁"}
+        # 精确匹配
+        assert translate_name("Hinekora's Lock", zh_map) == "希纳克拉之锁"
+        # 省略撇号匹配
+        zh_map2 = {"Hinekoras Lock": "希纳克拉之锁"}
+        assert translate_name("Hinekora's Lock", zh_map2) == "希纳克拉之锁"
+
+    def test_case_insensitive_apostrophe(self):
+        """大小写 + 撇号组合匹配。"""
+        zh_map = {"architects orb": "建筑师之球"}
+        assert translate_name("Architect's Orb", zh_map) == "建筑师之球"
 
