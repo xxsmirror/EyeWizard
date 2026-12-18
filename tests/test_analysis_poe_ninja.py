@@ -25,6 +25,7 @@ from src.analysis.poe_ninja import (
     render,
     translate_name,
     _format_price,
+    _format_base_price,
     _parse_window,
     _parse_ts,
     display_width,
@@ -73,10 +74,10 @@ def _seed_standard_data(conn):
 # ─── 1. 汇率倒算 ───
 
 class TestBuildExchangeRates:
-    """测试汇率倒算及倒算汇率涨跌幅。"""
+    """测试三角汇率倒算及倒算汇率涨跌幅。"""
 
     def test_basic_inversion(self):
-        """1 Divine = 1/value Exalted / Chaos。"""
+        """1 Divine = 1/value Exalted / Chaos；1 Chaos = chaos/exalted Exalted。"""
         latest = {
             "exalted": PriceRecord("exalted", "Exalted Orb", 0.003835, "Divine Orb", LATEST_TS),
             "chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS),
@@ -86,7 +87,7 @@ class TestBuildExchangeRates:
             "chaos": None,
         }
         rates = build_exchange_rates(latest, baseline)
-        assert len(rates) == 2
+        assert len(rates) == 3
         # 1 / 0.003835 ≈ 260.77
         assert rates[0].rate == pytest.approx(260.77, rel=0.01)
         assert "Exalted" in rates[0].label
@@ -95,13 +96,17 @@ class TestBuildExchangeRates:
         assert rates[1].rate == pytest.approx(19.15, rel=0.01)
         assert "Chaos" in rates[1].label
         assert rates[1].change_pct is None
+        # 1 Chaos = chaos_val / exalted_val Exalted ≈ 13.62
+        assert rates[2].rate == pytest.approx(0.05221 / 0.003835, rel=0.01)
+        assert "Chaos" in rates[2].label
+        assert "Exalted" in rates[2].label
 
     def test_missing_exalted(self):
         """缺失 exalted 记录时安全降级。"""
         latest = {"chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS)}
         baseline = {}
         rates = build_exchange_rates(latest, baseline)
-        assert len(rates) == 2
+        assert len(rates) == 3
         assert rates[0].rate == 0.0
         assert "N/A" in rates[0].label
         assert rates[0].change_pct is None
@@ -122,6 +127,21 @@ class TestBuildExchangeRates:
         baseline = {"exalted": PriceRecord("exalted", "Exalted Orb", 0.005, "Divine Orb", BASELINE_TS)}
         rates = build_exchange_rates(latest, baseline)
         assert rates[0].change_pct == pytest.approx(25.0, rel=0.01)
+
+    def test_triangle_rate_change(self):
+        """验证 1 Chaos = ? Exalted 的历史涨跌幅计算。"""
+        latest = {
+            "chaos": PriceRecord("chaos", "Chaos Orb", 0.06, "Divine Orb", LATEST_TS),
+            "exalted": PriceRecord("exalted", "Exalted Orb", 0.004, "Divine Orb", LATEST_TS),
+        }
+        baseline = {
+            "chaos": PriceRecord("chaos", "Chaos Orb", 0.03, "Divine Orb", BASELINE_TS),
+            "exalted": PriceRecord("exalted", "Exalted Orb", 0.004, "Divine Orb", BASELINE_TS),
+        }
+        rates = build_exchange_rates(latest, baseline)
+        # 当前：0.06 / 0.004 = 15.0；历史：0.03 / 0.004 = 7.5
+        # 涨跌幅 = (15.0 - 7.5) / 7.5 * 100 = 100%
+        assert rates[2].change_pct == pytest.approx(100.0, rel=0.01)
 
 
 # ─── 2. 回溯窗口匹配 ───
@@ -251,7 +271,7 @@ class TestEdgeCases:
         _insert(db_conn, "chaos", "Chaos Orb", 0.05221, LATEST_TS)
         _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS)
         result = analyze(db_conn, window_str="24h")
-        assert len(result.exchange_rates) == 2
+        assert len(result.exchange_rates) == 3
         assert "N/A" in result.exchange_rates[0].label
         assert "Chaos" in result.exchange_rates[1].label
         assert any(i.item_key == "chaos" for i in result.change_items)
@@ -274,7 +294,7 @@ class TestEdgeCases:
         _insert(db_conn, "chaos", "Chaos Orb", 0.05221, LATEST_TS)
         result = analyze(db_conn, window_str="24h")
         assert result.latest_ts == LATEST_TS
-        assert len(result.exchange_rates) == 2
+        assert len(result.exchange_rates) == 3
         for rate in result.exchange_rates:
             assert rate.change_pct is None
         for item in result.change_items:
@@ -357,20 +377,21 @@ class TestRender:
             ChangeItem(
                 item_key="chaos", item_name="Chaos Orb",
                 current_value=0.05221, baseline_value=0.05,
-                change_pct=4.42, exalted_equivalent=13.6,
+                change_pct=4.42, chaos_value=1.0, exalted_value=13.6,
                 sparkline="▃▄▅▆▇█",
             ),
         ]
         result = AnalysisResult(
             latest_ts=LATEST_TS, exchange_rates=rates, change_items=items,
         )
-        output = render(result, utf8_ok=True, window_str="24h", min_value=0.01)
+        output = render(result, utf8_ok=True, window_str="24h", min_value=0.01, base="div")
         assert "PoE Ninja" in output
         assert "Exalted" in output
         assert "Chaos" in output
-        assert "汇率看板" in output
+        assert "三角汇率看板" in output
         assert "涨跌幅榜单" in output
         assert "▃▄▅▆▇█" in output
+        assert "Div*" in output
 
     def test_render_ascii_fallback(self):
         """ASCII 降级：Sparkline 字符替换为 ASCII。"""
@@ -383,14 +404,14 @@ class TestRender:
             ChangeItem(
                 item_key="chaos", item_name="Chaos Orb",
                 current_value=0.05221, baseline_value=None,
-                change_pct=None, exalted_equivalent=None,
+                change_pct=None, chaos_value=None, exalted_value=None,
                 sparkline="▄▄▄▄",
             ),
         ]
         result = AnalysisResult(
             latest_ts=LATEST_TS, exchange_rates=rates, change_items=items,
         )
-        output = render(result, utf8_ok=False, window_str="24h", min_value=0.01)
+        output = render(result, utf8_ok=False, window_str="24h", min_value=0.01, base="div")
         assert "▄" not in output
 
 
@@ -402,7 +423,7 @@ class TestAnalyzeEndToEnd:
         _seed_standard_data(db_conn)
         result = analyze(db_conn, window_str="24h", tolerance=30, min_value=0, top=15, points=8)
         assert result.latest_ts == LATEST_TS
-        assert len(result.exchange_rates) == 2
+        assert len(result.exchange_rates) == 3
         assert len(result.change_items) == 2
         keys = {i.item_key for i in result.change_items}
         assert "divine" not in keys
@@ -416,12 +437,12 @@ class TestAnalyzeEndToEnd:
         result = analyze(db_conn, window_str="24h")
         assert result.change_items[-1].item_key == "solo"
 
-    def test_exalted_equivalent(self, db_conn):
-        """折合崇高石计算正确。"""
+    def test_exalted_value(self, db_conn):
+        """折合崇高石计算正确（exalted_value 字段）。"""
         _seed_standard_data(db_conn)
         result = analyze(db_conn, window_str="24h")
         chaos_item = [i for i in result.change_items if i.item_key == "chaos"][0]
-        assert chaos_item.exalted_equivalent == pytest.approx(13.6, rel=0.01)
+        assert chaos_item.exalted_value == pytest.approx(13.6, rel=0.01)
 
 
 
@@ -671,7 +692,7 @@ class TestFormatPrice:
 # ─── 16. 回归测试：--item 不影响汇率看板 ───
 
 class TestItemFilterDoesNotBreakExchange:
-    """传 --item 时汇率看板与 Exalted 折算依然正常。"""
+    """传 --item 时汇率看板与三轨折算依然正常。"""
 
     def test_item_filter_keeps_exchange_rates(self, db_conn):
         """--item 混沌 时汇率看板仍显示数值，榜单 Exalted 列仍有折算。"""
@@ -682,14 +703,16 @@ class TestItemFilterDoesNotBreakExchange:
             item_filter="混沌", zh_map=zh_map,
         )
         # 汇率看板正常（不受筛选影响）
-        assert len(result.exchange_rates) == 2
+        assert len(result.exchange_rates) == 3
         assert "崇高石" in result.exchange_rates[0].label
         assert "N/A" not in result.exchange_rates[0].label
-        # 榜单只有 chaos，但 Exalted 折算列仍有数值
+        # 榜单只有 chaos，但三轨列仍有数值
         assert len(result.change_items) == 1
         assert result.change_items[0].item_key == "chaos"
-        assert result.change_items[0].exalted_equivalent is not None
-        assert result.change_items[0].exalted_equivalent > 0
+        assert result.change_items[0].chaos_value is not None
+        assert result.change_items[0].chaos_value > 0
+        assert result.change_items[0].exalted_value is not None
+        assert result.change_items[0].exalted_value > 0
 
 
 # ─── 17. 回归测试：撇号规范化匹配 ───
@@ -715,4 +738,218 @@ class TestApostropheNormalization:
         """大小写 + 撇号组合匹配。"""
         zh_map = {"architects orb": "建筑师之球"}
         assert translate_name("Architect's Orb", zh_map) == "建筑师之球"
+
+
+# ─── 18. 三角汇率验证 ───
+
+class TestTriangleExchangeRate:
+    """验证 1 Chaos = ? Exalted 交叉汇率及其历史涨跌幅。"""
+
+    def test_triangle_rate_value(self, db_conn):
+        """1 Chaos = chaos_val / exalted_val Exalted。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.06, LATEST_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.03, BASELINE_TS)
+        result = analyze(db_conn, window_str="24h", min_value=0)
+        assert len(result.exchange_rates) == 3
+        # 第三条汇率：1 Chaos = 0.06 / 0.004 = 15.0 Exalted
+        assert result.exchange_rates[2].rate == pytest.approx(15.0, rel=0.01)
+        # 历史汇率：0.03 / 0.004 = 7.5；涨跌幅 = (15.0 - 7.5) / 7.5 * 100 = 100%
+        assert result.exchange_rates[2].change_pct == pytest.approx(100.0, rel=0.01)
+
+    def test_triangle_rate_missing_data(self, db_conn):
+        """缺失 chaos 或 exalted 时第三条汇率降级为 N/A。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS)
+        result = analyze(db_conn, window_str="24h", min_value=0)
+        assert len(result.exchange_rates) == 3
+        assert "N/A" in result.exchange_rates[2].label
+        assert result.exchange_rates[2].change_pct is None
+
+
+# ─── 19. 多基准涨跌幅防约分验证（关键用例）───
+
+class TestMultiBaseChangePct:
+    """验证 --base 切换时涨跌幅按各自基准独立计算。"""
+
+    def test_div_vs_chaos_base(self, db_conn):
+        """神圣石相对混沌石暴涨 100%，通货 A 的混沌石价格实际不变。
+
+        场景：
+          - 最新：divine=1.0, chaos=0.05, A_div=0.1 → A in chaos = 0.1/0.05 = 2.0
+          - 历史：divine=1.0, chaos=0.1, A_div=0.2 → A in chaos = 0.2/0.1 = 2.0
+          → divine 相对 chaos: (1/0.05 - 1/0.1) / (1/0.1) = (20-10)/10 = +100%
+          → A in div: (0.1-0.2)/0.2 = -50%
+          → A in chaos: (2.0-2.0)/2.0 = 0%
+        """
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.1, BASELINE_TS)
+        _insert(db_conn, "item-a", "Item A", 0.1, LATEST_TS)
+        _insert(db_conn, "item-a", "Item A", 0.2, BASELINE_TS)
+
+        # --base div：A 的 Div 价从 0.2 降到 0.1，涨跌幅 -50%
+        result_div = analyze(db_conn, window_str="24h", min_value=0, base="div")
+        a_div = [i for i in result_div.change_items if i.item_key == "item-a"][0]
+        assert a_div.change_pct == pytest.approx(-50.0, rel=0.01)
+
+        # --base chaos：A 的 Chaos 价不变（2.0 vs 2.0），涨跌幅 0%
+        result_chaos = analyze(db_conn, window_str="24h", min_value=0, base="chaos")
+        a_chaos = [i for i in result_chaos.change_items if i.item_key == "item-a"][0]
+        assert a_chaos.change_pct == pytest.approx(0.0, rel=0.01)
+
+        # --base chaos 时 divine 出现在榜单中（不再排除 divine）
+        divine_in_chaos = [i for i in result_chaos.change_items if i.item_key == "divine"]
+        assert len(divine_in_chaos) == 1
+        # divine 相对 chaos：最新 1/0.05=20，历史 1/0.1=10，涨跌幅 +100%
+        assert divine_in_chaos[0].change_pct == pytest.approx(100.0, rel=0.01)
+
+        # --base chaos 时 chaos 被排除
+        chaos_in_chaos = [i for i in result_chaos.change_items if i.item_key == "chaos"]
+        assert len(chaos_in_chaos) == 0
+
+
+# ─── 20. 多基准走势线验证 ───
+
+class TestMultiBaseSparkline:
+    """同一组数据在 --base div 与 --base chaos 下生成的 Sparkline 反映各自基准的真实趋势。"""
+
+    def test_sparkline_differs_by_base(self, db_conn):
+        """构造价格序列使 div 基准和 chaos 基准的走势线形态不同。"""
+        ts_list = [
+            "2026-12-18T14:33:03Z",
+            "2026-12-18T12:00:00Z",
+            "2026-12-18T10:00:00Z",
+            "2026-12-18T08:00:00Z",
+            "2026-12-18T06:00:00Z",
+        ]
+        chaos_values = [0.05, 0.06, 0.08, 0.06, 0.05]
+        item_a_values = [0.1, 0.1, 0.1, 0.1, 0.1]
+
+        for ts, cv, av in zip(ts_list, chaos_values, item_a_values):
+            _insert(db_conn, "divine", "Divine Orb", 1.0, ts)
+            _insert(db_conn, "chaos", "Chaos Orb", cv, ts)
+            _insert(db_conn, "item-a", "Item A", av, ts)
+
+        # --base div：A 的 Div 价恒定 → 横盘走势线
+        result_div = analyze(db_conn, window_str="24h", min_value=0, base="div", points=5)
+        a_div = [i for i in result_div.change_items if i.item_key == "item-a"][0]
+        assert a_div.sparkline == "▄▄▄▄▄"
+
+        # --base chaos：A 的 Chaos 价 = A_div / chaos，chaos 先涨后跌 → A 的 Chaos 价先跌后涨
+        result_chaos = analyze(db_conn, window_str="24h", min_value=0, base="chaos", points=5)
+        a_chaos = [i for i in result_chaos.change_items if i.item_key == "item-a"][0]
+        assert a_chaos.sparkline != "▄▄▄▄▄"
+        assert a_chaos.sparkline[0] in "█▇▆▅▄"
+        assert a_chaos.sparkline[-1] in "█▇▆▅▄"
+
+
+# ─── 21. 默认底价与显式 --min-value 验证 ───
+
+class TestDefaultMinValue:
+    """不同 --base 自动应用不同默认底价，且显式传 --min-value 时生效。"""
+
+    def test_default_min_value_by_base(self, db_conn):
+        """--base div 默认 0.01，--base chaos 默认 1.0。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS)
+        _insert(db_conn, "item-b", "Item B", 0.005, LATEST_TS)
+        _insert(db_conn, "item-b", "Item B", 0.005, BASELINE_TS)
+
+        # --base div, min_value=None → 默认 0.01；item-b Div 价 0.005 < 0.01 → 被过滤
+        result_div = analyze(db_conn, window_str="24h", min_value=None, base="div")
+        b_div = [i for i in result_div.change_items if i.item_key == "item-b"]
+        assert len(b_div) == 0
+
+        # --base chaos, min_value=None → 默认 1.0；item-b Chaos 价 = 0.005/0.05 = 0.1 < 1.0 → 被过滤
+        result_chaos = analyze(db_conn, window_str="24h", min_value=None, base="chaos")
+        b_chaos = [i for i in result_chaos.change_items if i.item_key == "item-b"]
+        assert len(b_chaos) == 0
+
+    def test_explicit_min_value_overrides_default(self, db_conn):
+        """显式传 --min-value=0 时不过滤。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS)
+        _insert(db_conn, "item-c", "Item C", 0.001, LATEST_TS)
+        _insert(db_conn, "item-c", "Item C", 0.001, BASELINE_TS)
+
+        result = analyze(db_conn, window_str="24h", min_value=0, base="div")
+        c_items = [i for i in result.change_items if i.item_key == "item-c"]
+        assert len(c_items) == 1
+
+
+# ─── 22. 不变量保护验证 ───
+
+class TestInvariantProtection:
+    """--base chaos --item 筛选时，顶部三角汇率及三轨报价不受过滤影响。"""
+
+    def test_item_filter_does_not_break_triangle_rates(self, db_conn):
+        """--item 筛选不影响三角汇率看板与三轨报价。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS)
+        _insert(db_conn, "item-a", "Item A", 0.1, LATEST_TS)
+        _insert(db_conn, "item-a", "Item A", 0.1, BASELINE_TS)
+
+        zh_map = {"Divine Orb": "神圣石", "Exalted Orb": "崇高石", "Chaos Orb": "混沌石"}
+
+        result = analyze(
+            db_conn, window_str="24h", min_value=0, base="chaos",
+            item_filter="item-a", zh_map=zh_map,
+        )
+
+        assert len(result.exchange_rates) == 3
+        for rate in result.exchange_rates:
+            assert "N/A" not in rate.label
+
+        assert len(result.change_items) == 1
+        item = result.change_items[0]
+        assert item.chaos_value is not None
+        assert item.chaos_value > 0
+        assert item.exalted_value is not None
+        assert item.exalted_value > 0
+
+
+# ─── 23. 异常兜底：最新快照缺失基准通货 ───
+
+class TestBaseMissingFallback:
+    """最新快照缺失基准通货时优雅提示不报错。"""
+
+    def test_missing_chaos_base_graceful(self, db_conn):
+        """--base chaos 但最新快照无 chaos 记录 → 优雅返回空榜单。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS)
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS)
+
+        result = analyze(db_conn, window_str="24h", min_value=0, base="chaos")
+        assert len(result.exchange_rates) == 3
+        assert result.change_items == []
+
+    def test_missing_exalted_base_graceful(self, db_conn):
+        """--base ex 但最新快照无 exalted 记录 → 优雅返回空榜单。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS)
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS)
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS)
+
+        result = analyze(db_conn, window_str="24h", min_value=0, base="ex")
+        assert len(result.exchange_rates) == 3
+        assert result.change_items == []
 

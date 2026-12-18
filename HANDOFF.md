@@ -5,9 +5,9 @@
 
 ## 当前阶段与验证基线
 
-- **阶段**：Phase 0~4 底座 + poe_ninja 插头 + 分析模块 + 中文映射增强全部验收通过
+- **阶段**：Phase 0~4 底座 + poe_ninja 插头 + 分析模块 + 中文映射增强 + Slice 4 三轨/多基准全部验收通过
 - **环境**：Conda `EyeWizard` / Python 3.11
-- **验证基线**：`conda run -n EyeWizard --no-capture-output python -m pytest`（172 passed）
+- **验证基线**：`conda run -n EyeWizard --no-capture-output python -m pytest`（182 passed）
 
 ---
 
@@ -20,12 +20,13 @@
 | Slice 1 | `src/analysis/poe_ninja.py` 价格看板 + 涨跌幅 + Sparkline + CLI | ✅ |
 | Slice 2 | `ew.cmd` 快捷启动器 + `tools/sync_poe2db_zh.py` 中文映射同步工具 | ✅ |
 | Slice 3 | 分析模块中文映射 + 等宽对齐 + 自适应小数 + `--en`/`--zh-map` CLI | ✅ |
+| Slice 4 | 三角汇率看板 + 三轨并列榜单 + `--base` 多基准切换 + 防约分涨跌幅 | ✅ |
 
-- 分析模块：只读 SQLite → 汇率看板（1 神圣石 = ? 崇高石 / ? 混沌石）→ 涨跌幅榜单 → Unicode Sparkline
-- 中文映射：`data/poe2_zh_map.json` 主字典 + `config/poe2_zh_override.json` 人工补丁，默认显示国服中文，`--en` 切回英文
-- 等宽对齐：`unicodedata.east_asian_width` 计算显示宽度，中英文混排列严格垂直对齐
-- `--item` 支持中文译名 / 英文 item_name / item_key 模糊搜索，不影响汇率看板与 Exalted 折算
-- CLI：`python -m src.analysis.poe_ninja`（--window / --tolerance / --min-value / --top / --points / --item / --en / --zh-map）
+- 三角汇率：`1 神圣→崇高`、`1 神圣→混沌`、`1 混沌→崇高`（全量快照计算，不受 `--item`/`--min-value` 影响）
+- 三轨榜单：`#` | `Item` | `Div` | `Chaos` | `Ex` | `Change` | `Trend`，激活基准列标 `*`
+- `--base div/chaos/ex`（默认 div）：涨跌幅/走势线/底价过滤按各时间点基准通货独立折算
+- 默认底价：div→0.01 / chaos→1.0 / ex→5.0，显式 `--min-value` 覆盖
+- 基准缺失优雅降级，不崩溃
 
 ---
 
@@ -41,4 +42,5 @@
 > 2. 新插件自动被 `tests/test_contracts.py` 契约验收覆盖，无需改底座。
 > 3. 真实采集闭环：`conda run -n EyeWizard python -m src.main --once --site poe_ninja`。
 > 4. 异动告警模块可复用 `analyze()` 纯函数接口（传入 Connection 即出结果）。
+
 

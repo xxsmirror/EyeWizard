@@ -146,10 +146,11 @@ class ChangeItem:
     """涨跌幅榜单条目。"""
     item_key: str
     item_name: str
-    current_value: float
-    baseline_value: Optional[float]
+    current_value: float              # Divine 单位原始值
+    baseline_value: Optional[float]   # Divine 单位原始值
     change_pct: Optional[float]
-    exalted_equivalent: Optional[float]  # 折合崇高石
+    chaos_value: Optional[float]      # 当前 Chaos 价格（用于三轨展示）
+    exalted_value: Optional[float]    # 当前 Exalted 价格（用于三轨展示）
     sparkline: str
 
 @dataclass
@@ -347,43 +348,86 @@ def build_exchange_rates(
     zh_map: dict[str, str] | None = None,
     en_mode: bool = False,
 ) -> list[ExchangeRate]:
-    """构建汇率看板：1 Divine = ? Exalted / ? Chaos。
+    """构建三角汇率看板。
 
-    同时基于回溯窗口计算该倒算汇率的涨跌幅。
+    三条汇率：
+      1 Divine = ? Exalted
+      1 Divine = ? Chaos
+      1 Chaos  = ? Exalted
+
+    同时基于回溯窗口计算各倒算汇率的涨跌幅。
     若缺失对应通货或值为 0，安全降级不报错。
     zh_map 非空时通货名翻译为国服中文（en_mode=True 强制英文）。
     """
     zh_map = zh_map or {}
 
-    # 神圣石显示名（锚定基准）
     divine_name = translate_name("Divine Orb", zh_map, en_mode)
+    chaos_name = translate_name("Chaos Orb", zh_map, en_mode)
+    exalted_name = translate_name("Exalted Orb", zh_map, en_mode)
+
+    latest_exalted = latest_records.get("exalted")
+    latest_chaos = latest_records.get("chaos")
 
     rates: list[ExchangeRate] = []
 
-    for src_key, fallback_en in [("exalted", "Exalted"), ("chaos", "Chaos")]:
-        latest = latest_records.get(src_key)
-        if latest is None or latest.value == 0:
-            display = translate_name(fallback_en, zh_map, en_mode)
-            rates.append(ExchangeRate(
-                label=f"1 {divine_name} = N/A {display}",
-                rate=0.0,
-                change_pct=None,
-            ))
-            continue
-
-        rate = 1.0 / latest.value
-        baseline = baseline_records.get(src_key)
-        if baseline is not None and baseline.value != 0:
-            baseline_rate = 1.0 / baseline.value
+    # ── 汇率 1：1 Divine = ? Exalted ──
+    if latest_exalted is None or latest_exalted.value == 0:
+        rates.append(ExchangeRate(
+            label=f"1 {divine_name} = N/A {exalted_name}",
+            rate=0.0, change_pct=None,
+        ))
+    else:
+        rate = 1.0 / latest_exalted.value
+        baseline_exalted = baseline_records.get("exalted")
+        if baseline_exalted is not None and baseline_exalted.value != 0:
+            baseline_rate = 1.0 / baseline_exalted.value
             change = compute_change_pct(rate, baseline_rate)
         else:
             change = None
-
-        display = translate_name(latest.item_name, zh_map, en_mode)
         rates.append(ExchangeRate(
-            label=f"1 {divine_name} = {rate:.1f} {display}",
-            rate=rate,
-            change_pct=change,
+            label=f"1 {divine_name} = {rate:.1f} {exalted_name}",
+            rate=rate, change_pct=change,
+        ))
+
+    # ── 汇率 2：1 Divine = ? Chaos ──
+    if latest_chaos is None or latest_chaos.value == 0:
+        rates.append(ExchangeRate(
+            label=f"1 {divine_name} = N/A {chaos_name}",
+            rate=0.0, change_pct=None,
+        ))
+    else:
+        rate = 1.0 / latest_chaos.value
+        baseline_chaos = baseline_records.get("chaos")
+        if baseline_chaos is not None and baseline_chaos.value != 0:
+            baseline_rate = 1.0 / baseline_chaos.value
+            change = compute_change_pct(rate, baseline_rate)
+        else:
+            change = None
+        rates.append(ExchangeRate(
+            label=f"1 {divine_name} = {rate:.1f} {chaos_name}",
+            rate=rate, change_pct=change,
+        ))
+
+    # ── 汇率 3：1 Chaos = ? Exalted（三角交叉汇率）──
+    if (latest_chaos is not None and latest_chaos.value > 0
+            and latest_exalted is not None and latest_exalted.value > 0):
+        rate = latest_chaos.value / latest_exalted.value
+        baseline_chaos = baseline_records.get("chaos")
+        baseline_exalted = baseline_records.get("exalted")
+        if (baseline_chaos is not None and baseline_chaos.value > 0
+                and baseline_exalted is not None and baseline_exalted.value > 0):
+            baseline_rate = baseline_chaos.value / baseline_exalted.value
+            change = compute_change_pct(rate, baseline_rate)
+        else:
+            change = None
+        rates.append(ExchangeRate(
+            label=f"1 {chaos_name} = {rate:.1f} {exalted_name}",
+            rate=rate, change_pct=change,
+        ))
+    else:
+        rates.append(ExchangeRate(
+            label=f"1 {chaos_name} = N/A {exalted_name}",
+            rate=0.0, change_pct=None,
         ))
 
     return rates
@@ -397,12 +441,13 @@ def analyze(
     category: str = CATEGORY_DEFAULT,
     window_str: str = "24h",
     tolerance: int = 30,
-    min_value: float = 0.01,
+    min_value: Optional[float] = None,
     item_filter: Optional[str] = None,
     top: int = 15,
     points: int = 8,
     zh_map: dict[str, str] | None = None,
     en_mode: bool = False,
+    base: str = "div",
 ) -> AnalysisResult:
     """核心分析函数：查询数据库并返回汇率看板与涨跌幅榜单。
 
@@ -412,14 +457,28 @@ def analyze(
         category: 分类，默认 'Currency'
         window_str: 回溯窗口，如 '24h'
         tolerance: 回溯时间匹配容差（分钟）
-        min_value: 底价过滤阈值（Divine 单位），0 表示不过滤
+        min_value: 底价过滤阈值（基准通货单位），None 时按 base 自动赋默认值，0 表示不过滤
         item_filter: 按 item_key / item_name / 中文译名模糊筛选（不区分大小写）
         top: 榜单显示条数，0 表示不限制
         points: 迷你走势线取最近几次快照
         zh_map: 中英文映射字典，非空时通货名翻译为国服中文
         en_mode: 强制显示英文原名（True 时忽略 zh_map 翻译）
+        base: 计价基准，'div' / 'chaos' / 'ex'（大小写不敏感），默认 'div'
     """
     zh_map = zh_map or {}
+
+    # 规范化 base
+    base = base.lower()
+    if base not in ("div", "chaos", "ex"):
+        base = "div"
+
+    # base → item_key 映射
+    base_key_map = {"div": "divine", "chaos": "chaos", "ex": "exalted"}
+    base_item_key = base_key_map[base]
+
+    # 自动赋默认底价
+    if min_value is None:
+        min_value = {"div": 0.01, "chaos": 1.0, "ex": 5.0}[base]
 
     latest_ts = fetch_latest_ts(conn, site, category)
     if latest_ts is None:
@@ -451,15 +510,40 @@ def analyze(
     baseline_records = {k: v["baseline"] for k, v in item_data.items()}
     exchange_rates = build_exchange_rates(latest_records, baseline_records, zh_map, en_mode)
 
-    # 折合崇高石基准（基于全量数据）
-    exalted_latest = latest_records.get("exalted")
+    # 构建基准通货的时间戳 → 价值映射（用于折算）
+    base_ts_values: dict[str, float] = {}
+    base_data = item_data.get(base_item_key)
+    if base_data:
+        for r in base_data["recent"]:
+            base_ts_values[r.collected_at] = r.value
+        if base_data["baseline"]:
+            base_ts_values[base_data["baseline"].collected_at] = base_data["baseline"].value
+
+    # 检查最新快照中是否有所选基准通货
+    base_latest = latest_records.get(base_item_key)
+    if base_latest is None or base_latest.value <= 0:
+        return AnalysisResult(
+            latest_ts=latest_ts,
+            exchange_rates=exchange_rates,
+            change_items=[],
+        )
+
+    def _price_in_base(value_div: float, ts: str) -> Optional[float]:
+        """将 Divine 单位的 value 折算为基准通货单位。"""
+        if base == "div":
+            return value_div
+        base_val = base_ts_values.get(ts)
+        if base_val is None or base_val <= 0:
+            return None
+        return value_div / base_val
 
     # 构建涨跌幅榜单（基于全量数据）
     change_items: list[ChangeItem] = []
 
     for key, data in item_data.items():
-        if key == "divine":
-            continue  # divine 由汇率看板体现
+        # 排除当前选定的基准通货本身
+        if key == base_item_key:
+            continue
 
         latest = data["latest"]
         if latest is None:
@@ -467,26 +551,38 @@ def analyze(
 
         baseline = data["baseline"]
 
-        # 底价过滤：保留 max(当前价, 基准价) >= min_value 的条目
-        if min_value > 0:
-            if baseline is not None:
-                if max(latest.value, baseline.value) < min_value:
+        # 按基准通货折算当前价与历史价
+        latest_in_base = _price_in_base(latest.value, latest.collected_at)
+        baseline_in_base = _price_in_base(baseline.value, baseline.collected_at) if baseline else None
+
+        # 底价过滤：按当前基准价比较
+        if min_value > 0 and latest_in_base is not None:
+            if baseline_in_base is not None:
+                if max(latest_in_base, baseline_in_base) < min_value:
                     continue
             else:
-                if latest.value < min_value:
+                if latest_in_base < min_value:
                     continue
 
-        change_pct = compute_change_pct(
-            latest.value, baseline.value if baseline else None
-        )
+        # 涨跌幅（基于基准通货折算后的价格）
+        change_pct = compute_change_pct(latest_in_base, baseline_in_base)
 
-        # 折合崇高石
-        exalted_equiv: Optional[float] = None
+        # 三轨展示价格（当前时刻折算为各通货单位）
+        chaos_value: Optional[float] = None
+        exalted_value: Optional[float] = None
+        chaos_latest = latest_records.get("chaos")
+        exalted_latest = latest_records.get("exalted")
+        if chaos_latest and chaos_latest.value > 0:
+            chaos_value = latest.value / chaos_latest.value
         if exalted_latest and exalted_latest.value > 0:
-            exalted_equiv = latest.value / exalted_latest.value
+            exalted_value = latest.value / exalted_latest.value
 
-        # Sparkline（取最近 points 次，按时间升序）
-        sparkline_values = [r.value for r in reversed(data["recent"])]
+        # Sparkline（按基准通货折算后生成）
+        sparkline_values = []
+        for r in reversed(data["recent"]):
+            v = _price_in_base(r.value, r.collected_at)
+            if v is not None:
+                sparkline_values.append(v)
         sparkline = generate_sparkline(sparkline_values)
 
         # 翻译通货名称为中文
@@ -498,11 +594,12 @@ def analyze(
             current_value=latest.value,
             baseline_value=baseline.value if baseline else None,
             change_pct=change_pct,
-            exalted_equivalent=exalted_equiv,
+            chaos_value=chaos_value,
+            exalted_value=exalted_value,
             sparkline=sparkline,
         ))
 
-    # 应用 item 筛选（仅作用于榜单条目，不影响汇率看板与 Exalted 折算）
+    # 应用 item 筛选（仅作用于榜单条目，不影响汇率看板）
     if item_filter:
         fl = item_filter.lower()
         change_items = [
@@ -573,11 +670,21 @@ def _format_price(value: float) -> str:
         return f"{value:.6f}"
 
 
-def _format_exalted(eq: Optional[float]) -> str:
-    """格式化折合崇高石。"""
-    if eq is None:
+def _format_base_price(value: Optional[float], is_div: bool = True) -> str:
+    """格式化三轨展示价格。
+
+    Div 列沿用自适应小数位（>= 10: 2 位, 0.1~10: 4 位, < 0.1: 6 位）；
+    Chaos / Exalted 列：>= 10 保留 1 位小数，< 10 保留 2 位小数。
+    缺失时显示 N/A。
+    """
+    if value is None:
         return "N/A"
-    return f"{eq:.1f}"
+    if is_div:
+        return _format_price(value)
+    if value >= 10:
+        return f"{value:.1f}"
+    else:
+        return f"{value:.2f}"
 
 
 def render(
@@ -586,28 +693,44 @@ def render(
     window_str: str = "24h",
     min_value: float = 0.01,
     en_mode: bool = False,
+    base: str = "div",
 ) -> str:
     """渲染终端输出文本。
 
+    base 为当前计价基准（div / chaos / ex），用于标题栏与列头标识。
     en_mode 为 True 时汇率看板标题使用英文通货名。
     Item 列与数值列使用东亚等宽对齐，防止中英文混排歪楼。
     """
     lines: list[str] = []
 
+    # 基准通货显示名映射
+    base_name_map = {
+        "div": ("神圣石", "Divine"),
+        "chaos": ("混沌石", "Chaos"),
+        "ex": ("崇高石", "Exalted"),
+    }
+    base_zh, base_en = base_name_map.get(base, ("神圣石", "Divine"))
+    base_display = base_en if en_mode else base_zh
+
     # 标题栏
-    lines.append("=" * 80)
+    lines.append("=" * 90)
     if result.latest_ts:
         lines.append(
             f"  PoE Ninja 价格看板  |  快照: {result.latest_ts}  |  窗口: {window_str}"
         )
     else:
         lines.append("  PoE Ninja 价格看板")
-    lines.append("=" * 80)
+    lines.append(f"  计价基准: {base_display}")
+    if min_value > 0:
+        lines.append(f"  底价过滤: ≥{min_value} {base_display}")
+    lines.append("=" * 90)
     lines.append("")
 
     # 汇率看板
     divine_label = "Divine" if en_mode else "神圣石"
-    lines.append(f"【汇率看板】 1 {divine_label} 锚定")
+    chaos_label = "Chaos" if en_mode else "混沌石"
+    exalted_label = "Exalted" if en_mode else "崇高石"
+    lines.append(f"【三角汇率看板】")
 
     # 对齐汇率看板的数值与涨跌幅
     if result.exchange_rates:
@@ -621,8 +744,7 @@ def render(
     lines.append("")
 
     # 涨跌幅榜单
-    filter_note = f"  底价过滤: ≥{min_value} Div" if min_value > 0 else ""
-    lines.append(f"【涨跌幅榜单】{filter_note}")
+    lines.append(f"【涨跌幅榜单】")
     if not result.change_items:
         lines.append("  暂无符合条件的通货。")
     else:
@@ -633,37 +755,61 @@ def render(
             if w + 2 > item_col_w:
                 item_col_w = w + 2
 
-        price_col_w = 12
+        div_col_w = 12
+        chaos_col_w = 10
+        ex_col_w = 10
         change_col_w = 8
-        exalted_col_w = 8
+
+        # 列头（当前激活基准列加 * 标识）
+        div_header = "Div*"
+        chaos_header = "Chaos*"
+        ex_header = "Ex*"
+        if base == "chaos":
+            div_header = "Div"
+            chaos_header = "Chaos*"
+            ex_header = "Ex"
+        elif base == "ex":
+            div_header = "Div"
+            chaos_header = "Chaos"
+            ex_header = "Ex*"
+        else:
+            div_header = "Div*"
+            chaos_header = "Chaos"
+            ex_header = "Ex"
 
         # 表头
         lines.append(
             f"  {'#':>3}  "
             f"{pad_right('Item', item_col_w)}  "
-            f"{pad_left('Price(Div)', price_col_w)}  "
+            f"{pad_left(div_header, div_col_w)}  "
+            f"{pad_left(chaos_header, chaos_col_w)}  "
+            f"{pad_left(ex_header, ex_col_w)}  "
             f"{pad_left('Change', change_col_w)}  "
-            f"{pad_left('Exalted', exalted_col_w)}  "
             f"{'Trend':<8}"
         )
         # 分隔线
         lines.append(
             f"  {'--':>3}  "
             f"{pad_right('-' * item_col_w, item_col_w)}  "
-            f"{pad_left('-' * price_col_w, price_col_w)}  "
+            f"{pad_left('-' * div_col_w, div_col_w)}  "
+            f"{pad_left('-' * chaos_col_w, chaos_col_w)}  "
+            f"{pad_left('-' * ex_col_w, ex_col_w)}  "
             f"{pad_left('-' * change_col_w, change_col_w)}  "
-            f"{pad_left('-' * exalted_col_w, exalted_col_w)}  "
             f"{'-' * 8}"
         )
         # 数据行
         for i, item in enumerate(result.change_items, 1):
             spark = _sparkline_str(item.sparkline, utf8_ok)
+            div_str = _format_base_price(item.current_value, is_div=True)
+            chaos_str = _format_base_price(item.chaos_value, is_div=False)
+            ex_str = _format_base_price(item.exalted_value, is_div=False)
             lines.append(
                 f"  {i:>3}  "
                 f"{pad_right(item.item_name, item_col_w)}  "
-                f"{pad_left(_format_price(item.current_value), price_col_w)}  "
+                f"{pad_left(div_str, div_col_w)}  "
+                f"{pad_left(chaos_str, chaos_col_w)}  "
+                f"{pad_left(ex_str, ex_col_w)}  "
                 f"{pad_left(_format_change(item.change_pct), change_col_w)}  "
-                f"{pad_left(_format_exalted(item.exalted_equivalent), exalted_col_w)}  "
                 f"{spark}"
             )
     lines.append("")
@@ -691,8 +837,12 @@ def main():
         help="回溯时间匹配容差（分钟，默认 30）",
     )
     parser.add_argument(
-        "--min-value", type=float, default=0.01,
-        help="底价过滤阈值（Divine 单位，默认 0.01；传 0 表示不过滤）",
+        "--min-value", type=float, default=None,
+        help="底价过滤阈值（基准通货单位，默认按 --base 自动赋默认值；传 0 表示不过滤）",
+    )
+    parser.add_argument(
+        "--base", default="div", choices=["div", "chaos", "ex"],
+        help="计价基准：div（神圣石）/ chaos（混沌石）/ ex（崇高石），默认 div",
     )
     parser.add_argument(
         "--top", type=int, default=15,
@@ -744,6 +894,7 @@ def main():
             points=args.points,
             zh_map=zh_map,
             en_mode=args.en,
+            base=args.base,
         )
     except ValueError as e:
         print(f"错误：{e}")
@@ -758,13 +909,19 @@ def main():
         print("数据库中暂无 poe_ninja Currency 数据。")
         sys.exit(0)
 
+    # 计算有效底价（用于渲染标题栏显示）
+    effective_min = args.min_value
+    if effective_min is None:
+        effective_min = {"div": 0.01, "chaos": 1.0, "ex": 5.0}[args.base]
+
     utf8_ok = _ensure_utf8_stdout()
     output = render(
         result,
         utf8_ok=utf8_ok,
         window_str=args.window,
-        min_value=args.min_value,
+        min_value=effective_min,
         en_mode=args.en,
+        base=args.base,
     )
     print(output)
 
