@@ -152,6 +152,7 @@ class ChangeItem:
     chaos_value: Optional[float]      # 当前 Chaos 价格（用于三轨展示）
     exalted_value: Optional[float]    # 当前 Exalted 价格（用于三轨展示）
     sparkline: str
+    trend: str = ""
 
 @dataclass
 class AnalysisResult:
@@ -340,6 +341,39 @@ def generate_sparkline(values: list[float]) -> str:
         idx = max(0, min(7, idx))
         chars.append(SPARK_CHARS[idx])
     return "".join(chars)
+
+
+def format_trend_label(values: list[float], english: bool = False) -> str:
+    """根据价格序列生成人类可读的趋势标签（替代 Unicode 方块走势线）。
+
+    判定规则（过滤无效值 <= 0）：
+      - 有效点位 < 2：返回 "-"
+      - spread = (max - min) / min（全周期振幅），pct = (last - first) / first（首尾变化）
+      - spread < 0.01：横盘（微小波动不放大）
+      - pct >= 0.10：急涨；pct >= 0.02：缓涨
+      - pct <= -0.10：急跌；pct <= -0.02：缓跌
+      - 其余（振幅 >= 1% 但首尾变化在 ±2% 内）：震荡
+    """
+    valid = [v for v in values if v > 0]
+    if len(valid) < 2:
+        return "-"
+    first = valid[0]
+    last = valid[-1]
+    vmin = min(valid)
+    vmax = max(valid)
+    spread = (vmax - vmin) / vmin if vmin > 0 else 0.0
+    pct = (last - first) / first if first > 0 else 0.0
+    if spread < 0.01:
+        return "- Flat" if english else "→ 横盘"
+    if pct >= 0.10:
+        return "^ Surge" if english else "↑ 急涨"
+    if pct >= 0.02:
+        return "/ Up" if english else "↗ 缓涨"
+    if pct <= -0.10:
+        return "v Drop" if english else "↓ 急跌"
+    if pct <= -0.02:
+        return "\\ Down" if english else "↘ 缓跌"
+    return "~ Choppy" if english else "↕ 震荡"
 
 
 def build_exchange_rates(
@@ -584,6 +618,7 @@ def analyze(
             if v is not None:
                 sparkline_values.append(v)
         sparkline = generate_sparkline(sparkline_values)
+        trend = format_trend_label(sparkline_values, en_mode)
 
         # 翻译通货名称为中文
         display_name = translate_name(latest.item_name, zh_map, en_mode)
@@ -597,6 +632,7 @@ def analyze(
             chaos_value=chaos_value,
             exalted_value=exalted_value,
             sparkline=sparkline,
+            trend=trend,
         ))
 
     # 应用 item 筛选（仅作用于榜单条目，不影响汇率看板）
@@ -799,7 +835,7 @@ def render(
         )
         # 数据行
         for i, item in enumerate(result.change_items, 1):
-            spark = _sparkline_str(item.sparkline, utf8_ok)
+            trend_label = item.trend or "-"
             div_str = _format_base_price(item.current_value, is_div=True)
             chaos_str = _format_base_price(item.chaos_value, is_div=False)
             ex_str = _format_base_price(item.exalted_value, is_div=False)
@@ -810,7 +846,7 @@ def render(
                 f"{pad_left(chaos_str, chaos_col_w)}  "
                 f"{pad_left(ex_str, ex_col_w)}  "
                 f"{pad_left(_format_change(item.change_pct), change_col_w)}  "
-                f"{spark}"
+                f"{pad_right(trend_label, 8)}"
             )
     lines.append("")
 

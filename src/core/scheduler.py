@@ -225,7 +225,12 @@ class Scheduler:
         while not self._stop_event.is_set():
             reports = self.run_once(target_site=target_site)
             for r in reports:
-                logger.info("站点 %s: status=%s valid=%d rejected=%d",
-                            r.site, r.status, r.valid_count, r.rejected_count)
+                # skipped_not_due 是循环模式下的常态跳过，挂机时每 10 秒刷屏，降级为 debug
+                if r.status == "skipped_not_due":
+                    logger.debug("站点 %s: status=%s valid=%d rejected=%d",
+                                 r.site, r.status, r.valid_count, r.rejected_count)
+                else:
+                    logger.info("站点 %s: status=%s valid=%d rejected=%d",
+                                r.site, r.status, r.valid_count, r.rejected_count)
             self._stop_event.wait(timeout=self._tick_seconds)
         logger.info("调度器已退出循环")

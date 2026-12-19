@@ -5,9 +5,9 @@
 
 ## 当前阶段与验证基线
 
-- **阶段**：Phase 0~4 底座 + poe_ninja 插头 + 分析模块 + 中文映射增强 + Slice 4 三轨/多基准全部验收通过
+- **阶段**：Phase 0~4 底座 + poe_ninja 插头 + 分析模块 + 中文映射增强 + Slice 4 三轨/多基准 + Slice 5 降噪/人话趋势标签 全部验收通过
 - **环境**：Conda `EyeWizard` / Python 3.11
-- **验证基线**：`conda run -n EyeWizard --no-capture-output python -m pytest`（182 passed）
+- **验证基线**：`conda run -n EyeWizard --no-capture-output python -m pytest`（198 passed）
 
 ---
 
@@ -17,16 +17,14 @@
 |------|------|------|
 | Phase 0~3D | 底座全量（registry/validator/storage/http_client/notifier/scheduler/main） | ✅ |
 | Phase 4 | poe_ninja 插头（fetch_raw/parse）+ 契约验收 + 离线单测 | ✅ |
-| Slice 1 | `src/analysis/poe_ninja.py` 价格看板 + 涨跌幅 + Sparkline + CLI | ✅ |
+| Slice 1 | `src/analysis/poe_ninja.py` 价格看板 + 涨跌幅 + CLI | ✅ |
 | Slice 2 | `ew.cmd` 快捷启动器 + `tools/sync_poe2db_zh.py` 中文映射同步工具 | ✅ |
 | Slice 3 | 分析模块中文映射 + 等宽对齐 + 自适应小数 + `--en`/`--zh-map` CLI | ✅ |
 | Slice 4 | 三角汇率看板 + 三轨并列榜单 + `--base` 多基准切换 + 防约分涨跌幅 | ✅ |
+| Slice 5 | 调度器 `skipped_not_due` 日志降级 debug + 榜单 Trend 列改人话标签 | ✅ |
 
-- 三角汇率：`1 神圣→崇高`、`1 神圣→混沌`、`1 混沌→崇高`（全量快照计算，不受 `--item`/`--min-value` 影响）
-- 三轨榜单：`#` | `Item` | `Div` | `Chaos` | `Ex` | `Change` | `Trend`，激活基准列标 `*`
-- `--base div/chaos/ex`（默认 div）：涨跌幅/走势线/底价过滤按各时间点基准通货独立折算
-- 默认底价：div→0.01 / chaos→1.0 / ex→5.0，显式 `--min-value` 覆盖
-- 基准缺失优雅降级，不崩溃
+- Trend 列：`format_trend_label()` 按 spread<1% 横盘 / pct±2%/±10% 缓涨跌急跌 / 震荡 判定，`--en` 切英文标签
+- 调度器不变量：`success`/失败/熔断/恢复等状态日志级别与通知行为不变
 
 ---
 

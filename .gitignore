@@ -27,3 +27,11 @@ Thumbs.db
 .venv/
 venv/
 env/
+
+# SQLite 数据库及 WAL 临时文件
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# 自动生成的本地字典
+data/poe2_zh_map.json

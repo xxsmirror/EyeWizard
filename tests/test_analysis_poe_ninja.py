@@ -17,6 +17,7 @@ from src.analysis.poe_ninja import (
     build_exchange_rates,
     compute_change_pct,
     find_baseline_record,
+    format_trend_label,
     generate_sparkline,
     load_zh_map,
     open_readonly_db,
@@ -252,6 +253,73 @@ class TestGenerateSparkline:
         assert generate_sparkline([1, 10]) == "▁█"
 
 
+# ─── 4b. 趋势标签（人话）测试 ───
+
+class TestFormatTrendLabel:
+    """测试 format_trend_label：点位不足、横盘、急涨、缓涨、急跌、缓跌、震荡、英文切换。"""
+
+    def test_insufficient_points(self):
+        """有效点位 < 2：返回 '-'. """
+        assert format_trend_label([]) == "-"
+        assert format_trend_label([5]) == "-"
+
+    def test_invalid_values_filtered(self):
+        """<= 0 的无效值被过滤后仍不足 2 个：返回 '-'."""
+        assert format_trend_label([0, 0, 0]) == "-"
+        assert format_trend_label([-1, 5]) == "-"
+
+    def test_flat(self):
+        """全周期振幅不足 1%：横盘。"""
+        assert format_trend_label([100, 100, 100]) == "→ 横盘"
+
+    def test_flat_with_tiny_noise(self):
+        """振幅 < 1% 的微小波动不被放大为涨跌。"""
+        # vmin=99.8, vmax=100.3, spread = 0.5/99.8 ≈ 0.005 < 0.01 → 横盘
+        assert format_trend_label([100.0, 100.3, 99.8, 100.1]) == "→ 横盘"
+
+    def test_surge(self):
+        """首尾变化 >= 10%：急涨。"""
+        assert format_trend_label([100, 110, 120, 115]) == "↑ 急涨"
+
+    def test_gradual_up(self):
+        """首尾变化 >= 2% 且 < 10%：缓涨。"""
+        assert format_trend_label([100, 101, 102, 103]) == "↗ 缓涨"
+
+    def test_drop(self):
+        """首尾变化 <= -10%：急跌。"""
+        assert format_trend_label([120, 110, 100, 95]) == "↓ 急跌"
+
+    def test_gradual_down(self):
+        """首尾变化 <= -2% 且 > -10%：缓跌。"""
+        assert format_trend_label([103, 102, 101, 100]) == "↘ 缓跌"
+
+    def test_choppy(self):
+        """振幅 >= 1% 但首尾变化在 ±2% 内：震荡。"""
+        # 首 100，末 101，pct = 1% (在 ±2% 内)；spread 较大
+        assert format_trend_label([100, 120, 80, 101]) == "↕ 震荡"
+
+    def test_english_flat(self):
+        assert format_trend_label([100, 100], english=True) == "- Flat"
+
+    def test_english_surge(self):
+        assert format_trend_label([100, 115], english=True) == "^ Surge"
+
+    def test_english_up(self):
+        assert format_trend_label([100, 103], english=True) == "/ Up"
+
+    def test_english_drop(self):
+        assert format_trend_label([120, 100], english=True) == "v Drop"
+
+    def test_english_down(self):
+        assert format_trend_label([103, 100], english=True) == "\\ Down"
+
+    def test_english_choppy(self):
+        assert format_trend_label([100, 120, 80, 101], english=True) == "~ Choppy"
+
+    def test_english_insufficient(self):
+        assert format_trend_label([], english=True) == "-"
+
+
 # ─── 5. 异常兜底 ───
 
 class TestEdgeCases:
@@ -378,7 +446,7 @@ class TestRender:
                 item_key="chaos", item_name="Chaos Orb",
                 current_value=0.05221, baseline_value=0.05,
                 change_pct=4.42, chaos_value=1.0, exalted_value=13.6,
-                sparkline="▃▄▅▆▇█",
+                sparkline="▃▄▅▆▇█", trend="↗ 缓涨",
             ),
         ]
         result = AnalysisResult(
@@ -390,11 +458,11 @@ class TestRender:
         assert "Chaos" in output
         assert "三角汇率看板" in output
         assert "涨跌幅榜单" in output
-        assert "▃▄▅▆▇█" in output
+        assert "↗ 缓涨" in output
         assert "Div*" in output
 
     def test_render_ascii_fallback(self):
-        """ASCII 降级：Sparkline 字符替换为 ASCII。"""
+        """Trend 列使用人话标签，不再渲染 Unicode 方块走势线。"""
         latest = {
             "exalted": PriceRecord("exalted", "Exalted Orb", 0.003835, "Divine Orb", LATEST_TS),
             "chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS),
@@ -405,13 +473,15 @@ class TestRender:
                 item_key="chaos", item_name="Chaos Orb",
                 current_value=0.05221, baseline_value=None,
                 change_pct=None, chaos_value=None, exalted_value=None,
-                sparkline="▄▄▄▄",
+                sparkline="▄▄▄▄", trend="→ 横盘",
             ),
         ]
         result = AnalysisResult(
             latest_ts=LATEST_TS, exchange_rates=rates, change_items=items,
         )
         output = render(result, utf8_ok=False, window_str="24h", min_value=0.01, base="div")
+        # Trend 列显示人话标签，方块字符不再出现在输出中
+        assert "→ 横盘" in output
         assert "▄" not in output
 
 
