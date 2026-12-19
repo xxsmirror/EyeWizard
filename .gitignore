@@ -33,5 +33,8 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 
+# PID 状态文件
+data/*.pid
+
 # 自动生成的本地字典
 data/poe2_zh_map.json

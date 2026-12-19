@@ -16,6 +16,9 @@ if "%CMD%"=="list" goto :cmd_list
 if "%CMD%"=="test" goto :cmd_test
 if "%CMD%"=="fetch" goto :cmd_fetch
 if "%CMD%"=="sync-zh" goto :cmd_sync_zh
+if "%CMD%"=="start" goto :cmd_start
+if "%CMD%"=="stop" goto :cmd_stop
+if "%CMD%"=="ps" goto :cmd_ps
 if "%CMD%"=="help" goto :usage_ok
 
 goto :usage_error
@@ -48,6 +51,18 @@ exit /b
 "%PYTHON%" "%ROOT%tools\sync_poe2db_zh.py" %2 %3 %4 %5 %6 %7 %8 %9
 exit /b
 
+:cmd_start
+"%PYTHON%" "%ROOT%tools\daemon.py" start
+exit /b
+
+:cmd_stop
+"%PYTHON%" "%ROOT%tools\daemon.py" stop
+exit /b
+
+:cmd_ps
+"%PYTHON%" "%ROOT%tools\daemon.py" ps
+exit /b
+
 :usage_error
 echo Usage: ew ^<command^> [args...]
 echo.
@@ -59,6 +74,9 @@ echo   list     - List registered site plugins
 echo   test     - Run unit tests
 echo   fetch    - Fetch sample data
 echo   sync-zh  - Sync PoE2 Chinese currency dictionary
+echo   start    - Start background daemon (no window)
+echo   stop     - Stop background daemon
+echo   ps       - Check background daemon status
 echo   help     - Show this help message
 exit /b 1
 
@@ -73,5 +91,8 @@ echo   list     - List registered site plugins
 echo   test     - Run unit tests
 echo   fetch    - Fetch sample data
 echo   sync-zh  - Sync PoE2 Chinese currency dictionary
+echo   start    - Start background daemon (no window)
+echo   stop     - Stop background daemon
+echo   ps       - Check background daemon status
 echo   help     - Show this help message
 exit /b 0
