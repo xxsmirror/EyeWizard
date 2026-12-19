@@ -15,14 +15,23 @@ from src.sites.poe_ninja import PoeNinjaPlugin
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "poe_ninja_currency.json"
+STASH_FIXTURE_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "poe_ninja_stash.json"
 
 ENDPOINT = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+STASH_ENDPOINT = "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
 
 
 @pytest.fixture
 def sample_json() -> dict:
     """读取 tests/fixtures 迷你样本（脱敏，1~2KB）。"""
     with open(FIXTURE_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@pytest.fixture
+def stash_json() -> dict:
+    """读取 stash 样本。"""
+    with open(STASH_FIXTURE_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -73,22 +82,18 @@ class TestFetchRaw:
         # 返回 {overview_type: 原始JSON}
         assert result == {"Currency": {"ok": True}}
 
-    def test_missing_endpoint_url_raises(self):
-        plugin = PoeNinjaPlugin()
-        with pytest.raises(ValueError, match="endpoint_url"):
-            plugin.fetch_raw(_FakeClient(), SiteConfig(name="poe_ninja", params={}))
-
     def test_missing_league_raises(self):
         plugin = PoeNinjaPlugin()
-        params = {"endpoint_url": ENDPOINT, "overview_types": ["Currency"]}
         with pytest.raises(ValueError, match="league"):
-            plugin.fetch_raw(_FakeClient(), SiteConfig(name="poe_ninja", params=params))
+            plugin.fetch_raw(_FakeClient(), SiteConfig(name="poe_ninja", params={}))
 
-    def test_missing_overview_types_raises(self):
+    def test_missing_overview_types_uses_default(self):
+        """未配置 overview_types/exchange_categories 时回退默认 ["Currency"]。"""
         plugin = PoeNinjaPlugin()
         params = {"endpoint_url": ENDPOINT, "league": "Standard"}
-        with pytest.raises(ValueError, match="overview_types"):
-            plugin.fetch_raw(_FakeClient(), SiteConfig(name="poe_ninja", params=params))
+        client = _FakeClient({"core": {"items": []}})
+        result = plugin.fetch_raw(client, SiteConfig(name="poe_ninja", params=params))
+        assert "Currency" in result
 
 
 class TestParse:
@@ -155,3 +160,193 @@ class TestValidate:
         records = PoeNinjaPlugin().parse(sample_json, config)
         # validate_records 通过时不抛异常即视为安检通过
         validate_records(records, config)
+
+
+# ─── Stash 传奇装备解析测试 ───
+
+
+class TestParseStash:
+    """stash 接口解析：detailsId 区分同名不同底材、extra_json 字段。"""
+
+    def test_stash_returns_records(self, stash_json):
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        records = PoeNinjaPlugin().parse(stash_json, config)
+        assert len(records) == 3
+        assert all(isinstance(r, DataRecord) for r in records)
+        assert all(r.category == "UniqueWeapons" for r in records)
+        assert all(r.unit == "Divine Orb" for r in records)
+
+    def test_stash_detailsId_item_key(self, stash_json):
+        """item_key 优先取 detailsId（如 runeseekers-call-runic-fork）。"""
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        records = PoeNinjaPlugin().parse(stash_json, config)
+        keys = {r.item_key for r in records}
+        assert "runeseekers-call-runic-fork" in keys
+        assert "runeseekers-call-undying-promise" in keys
+        assert "shaper-elysian-blade" in keys
+
+    def test_stash_same_name_different_base(self, stash_json):
+        """同名不同底材的传奇装备以 detailsId 区分，不互相覆盖。"""
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        records = PoeNinjaPlugin().parse(stash_json, config)
+        # 两条 Runeseeker's Call，item_key 不同
+        runeseekers = [r for r in records if r.item_name == "Runeseeker's Call"]
+        assert len(runeseekers) == 2
+        assert runeseekers[0].item_key != runeseekers[1].item_key
+
+    def test_stash_extra_fields(self, stash_json):
+        """extra_json 包含 base_type / listing_count / corrupted / source_type。"""
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        records = PoeNinjaPlugin().parse(stash_json, config)
+        by_key = {r.item_key: r for r in records}
+        r1 = by_key["runeseekers-call-runic-fork"]
+        assert r1.extra["base_type"] == "Runic Fork"
+        assert r1.extra["listing_count"] == 45
+        assert r1.extra["corrupted"] is False
+        assert r1.extra["source_type"] == "stash"
+        assert r1.extra["change_percent"] == pytest.approx(596.9)
+
+    def test_stash_empty_lines_skipped(self):
+        """空 lines 分类跳过不崩溃。"""
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        raw = {"lines": []}
+        records = PoeNinjaPlugin().parse(raw, config)
+        assert records == []
+
+    def test_stash_zero_value_skipped(self):
+        """primaryValue <= 0 的记录跳过。"""
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        raw = {
+            "lines": [
+                {
+                    "detailsId": "test-item",
+                    "name": "Test Item",
+                    "primaryValue": 0,
+                    "baseType": "Test Base",
+                    "listingCount": 1,
+                    "corrupted": False,
+                },
+                {
+                    "detailsId": "test-item-2",
+                    "name": "Test Item 2",
+                    "primaryValue": -5.0,
+                    "baseType": "Test Base 2",
+                    "listingCount": 2,
+                    "corrupted": True,
+                },
+            ]
+        }
+        records = PoeNinjaPlugin().parse(raw, config)
+        assert records == []
+
+    def test_stash_real_structure_core_plus_lines(self):
+        """真实 stash 结构：顶层有 core + lines 但无顶层 items，应路由到 _parse_stash。"""
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        # 模拟真实 stash 接口返回：core + lines，无顶层 items
+        raw = {
+            "core": {
+                "league": "Conquerors of Wraeclast",
+                "primary": "divine",
+            },
+            "lines": [
+                {
+                    "id": 999,
+                    "itemId": "Test Unique Weapon Test Base",
+                    "detailsId": "test-unique-weapon-test-base",
+                    "name": "Test Unique Weapon",
+                    "baseType": "Test Base",
+                    "corrupted": False,
+                    "listingCount": 10,
+                    "primaryValue": 500,
+                    "sparkLine": {
+                        "totalChange": 100.0,
+                        "data": [None, None, 250.0, 500.0],
+                    },
+                },
+            ],
+        }
+        records = PoeNinjaPlugin().parse(raw, config)
+        # 必须解析出 stash 记录，而不是被错误路由到 _parse_exchange 返回 0 条
+        assert len(records) == 1
+        assert records[0].item_key == "test-unique-weapon-test-base"
+        assert records[0].category == "UniqueWeapons"
+        assert records[0].extra["source_type"] == "stash"
+        assert records[0].extra["change_percent"] == pytest.approx(100.0)
+
+
+class TestFetchRawDualInterface:
+    """fetch_raw 同时请求 exchange 和 stash 接口。"""
+
+    def test_mixed_exchange_and_stash(self):
+        config = SiteConfig(
+            name="poe_ninja",
+            params={
+                "endpoint_url": ENDPOINT,
+                "stash_endpoint_url": STASH_ENDPOINT,
+                "league": "Conquerors of Wraeclast",
+                "exchange_categories": ["Currency"],
+                "stash_categories": ["UniqueWeapons"],
+            },
+        )
+        client = _FakeClient({"core": {"items": []}})
+        plugin = PoeNinjaPlugin()
+        result = plugin.fetch_raw(client, config)
+        # 应包含 exchange 和 stash 两个分类
+        assert "Currency" in result
+        assert "UniqueWeapons" in result

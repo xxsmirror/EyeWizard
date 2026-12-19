@@ -14,7 +14,7 @@ import re
 import sqlite3
 import sys
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -131,6 +131,7 @@ class PriceRecord:
     value: float
     unit: str
     collected_at: str  # ISO 8601 UTC: YYYY-MM-DDTHH:MM:SSZ
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -212,7 +213,7 @@ def fetch_item_records(
 ) -> list[PriceRecord]:
     """获取指定 item_key 的价格记录（按时间降序）。"""
     sql = (
-        "SELECT item_key, item_name, value, unit, collected_at "
+        "SELECT item_key, item_name, value, unit, collected_at, extra_json "
         "FROM records "
         "WHERE site = ? AND category = ? AND item_key = ? "
         "ORDER BY collected_at DESC"
@@ -222,12 +223,26 @@ def fetch_item_records(
         PriceRecord(
             item_key=r[0], item_name=r[1], value=r[2],
             unit=r[3], collected_at=r[4],
+            extra=_parse_extra(r[5]),
         )
         for r in rows
     ]
     if limit > 0:
         records = records[:limit]
     return records
+
+
+def _parse_extra(extra_text: Any) -> dict:
+    """解析数据库中存储的 extra JSON 文本为字典，失败返回空字典。"""
+    if not extra_text:
+        return {}
+    if isinstance(extra_text, dict):
+        return extra_text
+    try:
+        import json
+        return json.loads(extra_text)
+    except (json.JSONDecodeError, TypeError):
+        return {}
 
 
 def fetch_all_item_keys(
@@ -242,6 +257,51 @@ def fetch_all_item_keys(
         (site, category),
     ).fetchall()
     return [r[0] for r in rows]
+
+
+def fetch_all_categories(
+    conn: sqlite3.Connection,
+    site: str = SITE_DEFAULT,
+) -> list[str]:
+    """获取站点下所有已采集的分类名（按字母序）。"""
+    rows = conn.execute(
+        "SELECT DISTINCT category FROM records WHERE site = ? ORDER BY category",
+        (site,),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def fetch_category_snapshot_count(
+    conn: sqlite3.Connection,
+    site: str,
+    category: str,
+) -> int:
+    """获取指定分类最新快照的不重复物品数量。"""
+    row = conn.execute(
+        "SELECT COUNT(DISTINCT item_key) FROM records "
+        "WHERE site = ? AND category = ? "
+        "AND collected_at = (SELECT MAX(collected_at) FROM records WHERE site = ? AND category = ?)",
+        (site, category, site, category),
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def fetch_item_keys_multi(
+    conn: sqlite3.Connection,
+    site: str,
+    categories: list[str],
+) -> list[tuple[str, str]]:
+    """获取多个分类下所有不重复的 (category, item_key) 对（按分类、字母序）。"""
+    if not categories:
+        return []
+    placeholders = ",".join("?" for _ in categories)
+    rows = conn.execute(
+        f"SELECT DISTINCT category, item_key FROM records "
+        f"WHERE site = ? AND category IN ({placeholders}) "
+        f"ORDER BY category, item_key",
+        (site, *categories),
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
 
 
 def find_baseline_record(
@@ -263,7 +323,7 @@ def find_baseline_record(
     upper = (target_dt + timedelta(minutes=tolerance_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     rows = conn.execute(
-        "SELECT item_key, item_name, value, unit, collected_at "
+        "SELECT item_key, item_name, value, unit, collected_at, extra_json "
         "FROM records "
         "WHERE site = ? AND category = ? AND item_key = ? "
         "AND collected_at >= ? AND collected_at <= ?",
@@ -290,6 +350,7 @@ def find_baseline_record(
     return PriceRecord(
         item_key=best[0], item_name=best[1], value=best[2],
         unit=best[3], collected_at=best[4],
+        extra=_parse_extra(best[5]),
     )
 
 
@@ -488,7 +549,7 @@ def analyze(
     参数:
         conn: SQLite 连接（只读）
         site: 站点标识，默认 'poe_ninja'
-        category: 分类，默认 'Currency'
+        category: 分类，默认 'Currency'；传 'all' 跨全部分类合并查询
         window_str: 回溯窗口，如 '24h'
         tolerance: 回溯时间匹配容差（分钟）
         min_value: 底价过滤阈值（基准通货单位），None 时按 base 自动赋默认值，0 表示不过滤
@@ -498,6 +559,9 @@ def analyze(
         zh_map: 中英文映射字典，非空时通货名翻译为国服中文
         en_mode: 强制显示英文原名（True 时忽略 zh_map 翻译）
         base: 计价基准，'div' / 'chaos' / 'ex'（大小写不敏感），默认 'div'
+
+    三角汇率锚定不变量：无论 category 选什么，汇率看板与三轨换算基准
+    永远固定从 category = 'Currency' 的快照中提取。
     """
     zh_map = zh_map or {}
 
@@ -514,7 +578,23 @@ def analyze(
     if min_value is None:
         min_value = {"div": 0.01, "chaos": 1.0, "ex": 5.0}[base]
 
-    latest_ts = fetch_latest_ts(conn, site, category)
+    # ── 确定涨跌幅榜单查询的分类范围 ──
+    is_all = category.lower() == "all"
+    if is_all:
+        change_categories = fetch_all_categories(conn, site)
+    else:
+        # 大小写不敏感匹配：在数据库中查找实际分类名
+        all_cats = fetch_all_categories(conn, site)
+        matched = next((c for c in all_cats if c.lower() == category.lower()), None)
+        change_categories = [matched if matched else category]
+
+    # ── 获取最新时间戳（跨所有榜单分类取最大）──
+    latest_ts = None
+    for cat in change_categories:
+        ts = fetch_latest_ts(conn, site, cat)
+        if ts and (latest_ts is None or ts > latest_ts):
+            latest_ts = ts
+
     if latest_ts is None:
         return AnalysisResult(latest_ts=None, exchange_rates=[], change_items=[])
 
@@ -526,34 +606,37 @@ def analyze(
     target_dt = latest_dt - window
     target_str = target_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    item_keys = fetch_all_item_keys(conn, site, category)
+    # ════════════════════════════════════════════════════════════════
+    # 第一步：始终从 Currency 分类提取三角汇率与三轨换算基准
+    # ════════════════════════════════════════════════════════════════
+    currency_category = "Currency"
+    currency_item_keys = fetch_all_item_keys(conn, site, currency_category)
 
-    # 预取所有 item 的数据
-    item_data: dict[str, dict] = {}
-    for key in item_keys:
-        recent = fetch_item_records(conn, site, category, key, limit=points)
-        baseline = find_baseline_record(conn, site, category, key, target_str, tolerance)
-        item_data[key] = {
+    currency_data: dict[str, dict] = {}
+    for key in currency_item_keys:
+        recent = fetch_item_records(conn, site, currency_category, key, limit=points)
+        baseline = find_baseline_record(conn, site, currency_category, key, target_str, tolerance)
+        currency_data[key] = {
             "latest": recent[0] if recent else None,
             "recent": recent,
             "baseline": baseline,
         }
 
-    # 构建汇率看板（基于全量数据，不受 --item 筛选影响）
-    latest_records = {k: v["latest"] for k, v in item_data.items() if v["latest"]}
-    baseline_records = {k: v["baseline"] for k, v in item_data.items()}
+    # 构建汇率看板（基于 Currency 全量数据）
+    latest_records = {k: v["latest"] for k, v in currency_data.items() if v["latest"]}
+    baseline_records = {k: v["baseline"] for k, v in currency_data.items()}
     exchange_rates = build_exchange_rates(latest_records, baseline_records, zh_map, en_mode)
 
     # 构建基准通货的时间戳 → 价值映射（用于折算）
     base_ts_values: dict[str, float] = {}
-    base_data = item_data.get(base_item_key)
+    base_data = currency_data.get(base_item_key)
     if base_data:
         for r in base_data["recent"]:
             base_ts_values[r.collected_at] = r.value
         if base_data["baseline"]:
             base_ts_values[base_data["baseline"].collected_at] = base_data["baseline"].value
 
-    # 检查最新快照中是否有所选基准通货
+    # 检查最新快照中是否有基准通货
     base_latest = latest_records.get(base_item_key)
     if base_latest is None or base_latest.value <= 0:
         return AnalysisResult(
@@ -571,25 +654,66 @@ def analyze(
             return None
         return value_div / base_val
 
-    # 构建涨跌幅榜单（基于全量数据）
+    # ════════════════════════════════════════════════════════════════
+    # 第二步：从选定的分类（或全部分类）构建涨跌幅榜单
+    # ════════════════════════════════════════════════════════════════
     change_items: list[ChangeItem] = []
 
-    for key, data in item_data.items():
+    if is_all:
+        # 跨全部分类查询：获取 (category, item_key) 对
+        key_cat_pairs = fetch_item_keys_multi(conn, site, change_categories)
+        item_data_multi: dict[str, dict] = {}
+        for cat, key in key_cat_pairs:
+            recent = fetch_item_records(conn, site, cat, key, limit=points)
+            baseline = find_baseline_record(conn, site, cat, key, target_str, tolerance)
+            item_data_multi[key] = {
+                "latest": recent[0] if recent else None,
+                "recent": recent,
+                "baseline": baseline,
+                "category": cat,
+            }
+    else:
+        # 单分类查询
+        single_cat = change_categories[0]
+        item_keys = fetch_all_item_keys(conn, site, single_cat)
+        item_data_multi = {}
+        for key in item_keys:
+            recent = fetch_item_records(conn, site, single_cat, key, limit=points)
+            baseline = find_baseline_record(conn, site, single_cat, key, target_str, tolerance)
+            item_data_multi[key] = {
+                "latest": recent[0] if recent else None,
+                "recent": recent,
+                "baseline": baseline,
+                "category": single_cat,
+            }
+
+    # 检测同名不同底材的传奇装备（item_name 相同但 item_key 不同）
+    name_to_keys: dict[str, list[str]] = {}
+    for key, data in item_data_multi.items():
+        latest = data.get("latest")
+        if latest:
+            name_to_keys.setdefault(latest.item_name, []).append(key)
+    duplicate_names = {
+        name for name, keys in name_to_keys.items()
+        if len(keys) > 1
+    }
+
+    for key, data in item_data_multi.items():
         # 排除当前选定的基准通货本身
         if key == base_item_key:
             continue
 
-        latest = data["latest"]
+        latest = data.get("latest")
         if latest is None:
             continue
 
-        baseline = data["baseline"]
+        baseline = data.get("baseline")
 
         # 按基准通货折算当前价与历史价
         latest_in_base = _price_in_base(latest.value, latest.collected_at)
         baseline_in_base = _price_in_base(baseline.value, baseline.collected_at) if baseline else None
 
-        # 底价过滤：按当前基准价比较
+        # 底价过滤
         if min_value > 0 and latest_in_base is not None:
             if baseline_in_base is not None:
                 if max(latest_in_base, baseline_in_base) < min_value:
@@ -598,10 +722,10 @@ def analyze(
                 if latest_in_base < min_value:
                     continue
 
-        # 涨跌幅（基于基准通货折算后的价格）
+        # 涨跌幅
         change_pct = compute_change_pct(latest_in_base, baseline_in_base)
 
-        # 三轨展示价格（当前时刻折算为各通货单位）
+        # 三轨展示价格（使用 Currency 汇率折算）
         chaos_value: Optional[float] = None
         exalted_value: Optional[float] = None
         chaos_latest = latest_records.get("chaos")
@@ -611,7 +735,7 @@ def analyze(
         if exalted_latest and exalted_latest.value > 0:
             exalted_value = latest.value / exalted_latest.value
 
-        # Sparkline（按基准通货折算后生成）
+        # Sparkline
         sparkline_values = []
         for r in reversed(data["recent"]):
             v = _price_in_base(r.value, r.collected_at)
@@ -622,6 +746,18 @@ def analyze(
 
         # 翻译通货名称为中文
         display_name = translate_name(latest.item_name, zh_map, en_mode)
+
+        # 同名不同底材：追加 base_type 以区分
+        if latest.item_name in duplicate_names:
+            base_type = latest.extra.get("base_type", "")
+            if base_type:
+                display_name = f"{display_name} ({base_type})"
+
+        # --category all 时在名称后标注所属分类
+        if is_all:
+            cat_label = data.get("category", "")
+            if cat_label:
+                display_name = f"{display_name} [{cat_label}]"
 
         change_items.append(ChangeItem(
             item_key=key,
@@ -635,7 +771,7 @@ def analyze(
             trend=trend,
         ))
 
-    # 应用 item 筛选（仅作用于榜单条目，不影响汇率看板）
+    # 应用 item 筛选
     if item_filter:
         fl = item_filter.lower()
         change_items = [
@@ -644,15 +780,14 @@ def analyze(
                     or fl in item.item_name.lower())
         ]
 
-    # 排序：有有效涨跌幅的条目排在前面，按 abs(涨跌幅) 降序；
-    #         涨跌幅为 N/A 的条目排在后面，按当前价降序
+    # 排序
     change_items.sort(key=lambda x: (
-        x.change_pct is None,                              # False(有效)在前
-        -(abs(x.change_pct) if x.change_pct is not None else 0),  # abs 降序
-        -x.current_value,                                   # 当前价降序
+        x.change_pct is None,
+        -(abs(x.change_pct) if x.change_pct is not None else 0),
+        -x.current_value,
     ))
 
-    # 限制条数（指定了 --item 时忽略 --top 限制）
+    # 限制条数
     if top > 0 and not item_filter:
         change_items = change_items[:top]
 
@@ -730,10 +865,12 @@ def render(
     min_value: float = 0.01,
     en_mode: bool = False,
     base: str = "div",
+    category: str = "Currency",
 ) -> str:
     """渲染终端输出文本。
 
     base 为当前计价基准（div / chaos / ex），用于标题栏与列头标识。
+    category 为当前查询的分类名，显示在标题栏。
     en_mode 为 True 时汇率看板标题使用英文通货名。
     Item 列与数值列使用东亚等宽对齐，防止中英文混排歪楼。
     """
@@ -756,6 +893,7 @@ def render(
         )
     else:
         lines.append("  PoE Ninja 价格看板")
+    lines.append(f"  分类: {category}")
     lines.append(f"  计价基准: {base_display}")
     if min_value > 0:
         lines.append(f"  底价过滤: ≥{min_value} {base_display}")
@@ -900,6 +1038,14 @@ def main():
         "--zh-map", type=Path, default=None,
         help="中英文映射字典路径（默认 data/poe2_zh_map.json）",
     )
+    parser.add_argument(
+        "--category", default="Currency",
+        help="查询分类（默认 Currency；传 all 跨全部分类合并查询）",
+    )
+    parser.add_argument(
+        "--list-categories", action="store_true",
+        help="列出数据库中已采集的所有分类及最新快照物品数量，打印后退出",
+    )
     args = parser.parse_args()
 
     db_path = args.db if args.db else default_db_path()
@@ -919,9 +1065,29 @@ def main():
         print(f"错误：无法打开数据库: {e}")
         sys.exit(1)
 
+    # --list-categories：列出所有已采集分类及最新快照物品数量
+    if args.list_categories:
+        try:
+            categories = fetch_all_categories(conn)
+            if not categories:
+                print("数据库中暂无 poe_ninja 采集数据。")
+            else:
+                print(f"  poe_ninja 已采集分类（共 {len(categories)} 个）：")
+                print()
+                for cat in categories:
+                    count = fetch_category_snapshot_count(conn, SITE_DEFAULT, cat)
+                    print(f"    {cat}: {count} items")
+        except sqlite3.OperationalError as e:
+            print(f"错误：数据库表结构不正确: {e}")
+            sys.exit(1)
+        finally:
+            conn.close()
+        sys.exit(0)
+
     try:
         result = analyze(
             conn,
+            category=args.category,
             window_str=args.window,
             tolerance=args.tolerance,
             min_value=args.min_value,
@@ -942,7 +1108,7 @@ def main():
         conn.close()
 
     if result.latest_ts is None:
-        print("数据库中暂无 poe_ninja Currency 数据。")
+        print(f"数据库中暂无 poe_ninja {args.category} 数据。")
         sys.exit(0)
 
     # 计算有效底价（用于渲染标题栏显示）
@@ -958,6 +1124,7 @@ def main():
         min_value=effective_min,
         en_mode=args.en,
         base=args.base,
+        category=args.category,
     )
     print(output)
 

@@ -3,6 +3,7 @@
 全部使用 SQLite 内存库构造假数据，严禁触碰真实 data/eyewizard.db，严禁联网。
 """
 
+import json
 import sqlite3
 from datetime import timedelta
 
@@ -30,6 +31,8 @@ from src.analysis.poe_ninja import (
     _parse_window,
     _parse_ts,
     display_width,
+    fetch_all_categories,
+    fetch_category_snapshot_count,
 )
 
 # ─── 测试辅助 ───
@@ -39,12 +42,13 @@ BASELINE_TS = "2026-12-17T14:30:00Z"  # 距 24h 目标约 3 分钟，在容差�
 
 
 def _insert(conn, item_key, item_name, value, collected_at,
-            site="poe_ninja", category="Currency"):
+            site="poe_ninja", category="Currency", extra=None):
     """向测试数据库插入一条记录。"""
+    extra_json = json.dumps(extra, ensure_ascii=False) if extra else None
     conn.execute(
-        "INSERT INTO records (site, category, item_key, item_name, value, unit, collected_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (site, category, item_key, item_name, value, "Divine Orb", collected_at),
+        "INSERT INTO records (site, category, item_key, item_name, value, unit, collected_at, extra_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (site, category, item_key, item_name, value, "Divine Orb", collected_at, extra_json),
     )
 
 
@@ -55,7 +59,7 @@ def db_conn():
     conn.execute(
         "CREATE TABLE records ("
         "site TEXT, category TEXT, item_key TEXT, "
-        "item_name TEXT, value REAL, unit TEXT, collected_at TEXT)"
+        "item_name TEXT, value REAL, unit TEXT, collected_at TEXT, extra_json TEXT)"
     )
     yield conn
     conn.close()
@@ -1022,4 +1026,189 @@ class TestBaseMissingFallback:
         result = analyze(db_conn, window_str="24h", min_value=0, base="ex")
         assert len(result.exchange_rates) == 3
         assert result.change_items == []
+
+
+# ─── 24. 多分类支持：--list-categories ───
+
+
+class TestListCategories:
+    """测试 fetch_all_categories 与 fetch_category_snapshot_count。"""
+
+    def test_fetch_all_categories(self, db_conn):
+        """获取所有已采集分类名。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS, category="Currency")
+        _insert(db_conn, "shaper", "Shaper's Blade", 25.0, LATEST_TS, category="UniqueWeapons")
+        categories = fetch_all_categories(db_conn)
+        assert "Currency" in categories
+        assert "UniqueWeapons" in categories
+
+    def test_fetch_category_snapshot_count(self, db_conn):
+        """获取指定分类最新快照的不重复物品数量。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS, category="Currency")
+        _insert(db_conn, "shaper", "Shaper's Blade", 25.0, LATEST_TS, category="UniqueWeapons")
+        count = fetch_category_snapshot_count(db_conn, "poe_ninja", "Currency")
+        assert count == 2
+        count_stash = fetch_category_snapshot_count(db_conn, "poe_ninja", "UniqueWeapons")
+        assert count_stash == 1
+
+
+# ─── 25. 多分类支持：--category UniqueWeapons 自动借用 Currency 汇率 ───
+
+
+class TestCategoryUniqueWeapons:
+    """测试 --category UniqueWeapons 时三角汇率仍从 Currency 提取。"""
+
+    def test_unique_weapons_borrows_currency_rates(self, db_conn):
+        """查询 UniqueWeapons 时，汇率看板仍从 Currency 数据计算。"""
+        # Currency 数据（用于汇率）
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS, category="Currency")
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS, category="Currency")
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS, category="Currency")
+        # UniqueWeapons 数据
+        _insert(db_conn, "runeseekers-call-runic-fork", "Runeseeker's Call", 12.5,
+                LATEST_TS, category="UniqueWeapons",
+                extra={"base_type": "Runic Fork", "source_type": "stash"})
+        _insert(db_conn, "runeseekers-call-runic-fork", "Runeseeker's Call", 10.0,
+                BASELINE_TS, category="UniqueWeapons",
+                extra={"base_type": "Runic Fork", "source_type": "stash"})
+
+        result = analyze(db_conn, category="UniqueWeapons", window_str="24h", min_value=0)
+        # 汇率看板正常（来自 Currency）
+        assert len(result.exchange_rates) == 3
+        assert "N/A" not in result.exchange_rates[0].label
+        # 榜单包含 UniqueWeapons 物品
+        assert len(result.change_items) == 1
+        assert result.change_items[0].item_key == "runeseekers-call-runic-fork"
+        # 三轨价格使用 Currency 汇率折算
+        assert result.change_items[0].chaos_value is not None
+        assert result.change_items[0].exalted_value is not None
+
+    def test_category_case_insensitive(self, db_conn):
+        """分类名大小写不敏感匹配。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "shaper", "Shaper's Blade", 25.0, LATEST_TS, category="UniqueWeapons")
+        # 传小写 uniqueweapons 应匹配 UniqueWeapons
+        result = analyze(db_conn, category="uniqueweapons", window_str="24h", min_value=0)
+        assert len(result.change_items) == 1
+        assert result.change_items[0].item_key == "shaper"
+
+
+# ─── 26. 多分类支持：--category all 跨类查询 ───
+
+
+class TestCategoryAll:
+    """测试 --category all 跨全部分类合并查询。"""
+
+    def test_all_merges_categories(self, db_conn):
+        """--category all 合并 Currency 与 UniqueWeapons 的数据。"""
+        # Currency
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "divine", "Divine Orb", 1.0, BASELINE_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, BASELINE_TS, category="Currency")
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS, category="Currency")
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, BASELINE_TS, category="Currency")
+        # UniqueWeapons
+        _insert(db_conn, "runeseekers-call-runic-fork", "Runeseeker's Call", 12.5,
+                LATEST_TS, category="UniqueWeapons",
+                extra={"base_type": "Runic Fork", "source_type": "stash"})
+        _insert(db_conn, "runeseekers-call-undying-promise", "Runeseeker's Call", 8.3,
+                LATEST_TS, category="UniqueWeapons",
+                extra={"base_type": "Undying Promise", "source_type": "stash"})
+
+        result = analyze(db_conn, category="all", window_str="24h", min_value=0)
+        # 汇率看板仍来自 Currency
+        assert len(result.exchange_rates) == 3
+        # 榜单包含 Currency 的 chaos/exalted + UniqueWeapons 的传奇
+        item_keys = {i.item_key for i in result.change_items}
+        assert "chaos" in item_keys
+        assert "exalted" in item_keys
+        assert "runeseekers-call-runic-fork" in item_keys
+        assert "runeseekers-call-undying-promise" in item_keys
+        # --category all 时名称后标注所属分类
+        for item in result.change_items:
+            if item.item_key.startswith("runeseekers"):
+                assert "[UniqueWeapons]" in item.item_name
+
+
+# ─── 27. 同名传奇不同底材自动追加 base_type ───
+
+
+class TestBaseTypeSuffix:
+    """测试同名不同底材传奇装备自动追加 base_type 区分。"""
+
+    def test_duplicate_name_appends_base_type(self, db_conn):
+        """两条同名 Runeseeker's Call 不同底材 → 名称后追加 (base_type)。"""
+        # Currency（汇率）
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS, category="Currency")
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS, category="Currency")
+        # UniqueWeapons：两条同名不同底材
+        _insert(db_conn, "runeseekers-call-runic-fork", "Runeseeker's Call", 12.5,
+                LATEST_TS, category="UniqueWeapons",
+                extra={"base_type": "Runic Fork", "source_type": "stash"})
+        _insert(db_conn, "runeseekers-call-undying-promise", "Runeseeker's Call", 8.3,
+                LATEST_TS, category="UniqueWeapons",
+                extra={"base_type": "Undying Promise", "source_type": "stash"})
+
+        result = analyze(db_conn, category="UniqueWeapons", window_str="24h", min_value=0)
+        runeseekers = [i for i in result.change_items if "Runeseeker" in i.item_name]
+        assert len(runeseekers) == 2
+        # 两条都有 base_type 后缀
+        names = {i.item_name for i in runeseekers}
+        assert "Runeseeker's Call (Runic Fork)" in names
+        assert "Runeseeker's Call (Undying Promise)" in names
+
+    def test_no_suffix_when_no_duplicate(self, db_conn):
+        """无同名冲突时不追加 base_type。"""
+        _insert(db_conn, "divine", "Divine Orb", 1.0, LATEST_TS, category="Currency")
+        _insert(db_conn, "exalted", "Exalted Orb", 0.004, LATEST_TS, category="Currency")
+        _insert(db_conn, "chaos", "Chaos Orb", 0.05, LATEST_TS, category="Currency")
+        _insert(db_conn, "shaper-elysian-blade", "Shaper's Blade", 25.0,
+                LATEST_TS, category="UniqueWeapons",
+                extra={"base_type": "Elysian Blade", "source_type": "stash"})
+
+        result = analyze(db_conn, category="UniqueWeapons", window_str="24h", min_value=0)
+        shaper = [i for i in result.change_items if "Shaper" in i.item_name]
+        assert len(shaper) == 1
+        # 无同名冲突，不追加 base_type
+        assert shaper[0].item_name == "Shaper's Blade"
+
+
+# ─── 28. render 标题栏显示分类 ───
+
+
+class TestRenderCategory:
+    """测试 render 标题栏显示当前查询的分类名。"""
+
+    def test_render_shows_category(self):
+        """render 输出包含分类名称。"""
+        latest = {
+            "exalted": PriceRecord("exalted", "Exalted Orb", 0.003835, "Divine Orb", LATEST_TS),
+            "chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS),
+        }
+        rates = build_exchange_rates(latest, {})
+        result = AnalysisResult(
+            latest_ts=LATEST_TS, exchange_rates=rates, change_items=[],
+        )
+        output = render(result, utf8_ok=True, category="UniqueWeapons")
+        assert "分类: UniqueWeapons" in output
+
+    def test_render_shows_all(self):
+        """render --category all 时标题栏显示 all。"""
+        latest = {
+            "exalted": PriceRecord("exalted", "Exalted Orb", 0.003835, "Divine Orb", LATEST_TS),
+            "chaos": PriceRecord("chaos", "Chaos Orb", 0.05221, "Divine Orb", LATEST_TS),
+        }
+        rates = build_exchange_rates(latest, {})
+        result = AnalysisResult(
+            latest_ts=LATEST_TS, exchange_rates=rates, change_items=[],
+        )
+        output = render(result, utf8_ok=True, category="all")
+        assert "分类: all" in output
 

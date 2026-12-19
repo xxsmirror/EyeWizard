@@ -1,0 +1,50 @@
+{
+  "core": {
+    "league": "Conquerors of Wraeclast",
+    "primary": "divine"
+  },
+  "lines": [
+    {
+      "id": 730,
+      "itemId": "Runeseeker's Call Runic Fork",
+      "detailsId": "runeseekers-call-runic-fork",
+      "name": "Runeseeker's Call",
+      "baseType": "Runic Fork",
+      "corrupted": false,
+      "listingCount": 45,
+      "primaryValue": 200,
+      "sparkLine": {
+        "totalChange": 596.9,
+        "data": [null, null, 50.0, 200.0]
+      }
+    },
+    {
+      "id": 731,
+      "itemId": "Runeseeker's Call Undying Promise",
+      "detailsId": "runeseekers-call-undying-promise",
+      "name": "Runeseeker's Call",
+      "baseType": "Undying Promise",
+      "corrupted": true,
+      "listingCount": 17,
+      "primaryValue": 83,
+      "sparkLine": {
+        "totalChange": -5.2,
+        "data": [null, null, 88.0, 83.0]
+      }
+    },
+    {
+      "id": 732,
+      "itemId": "Shaper's Blade Elysian Blade",
+      "detailsId": "shaper-elysian-blade",
+      "name": "Shaper's Blade",
+      "baseType": "Elysian Blade",
+      "corrupted": false,
+      "listingCount": 88,
+      "primaryValue": 250,
+      "sparkLine": {
+        "totalChange": 32.1,
+        "data": [null, null, 189.0, 250.0]
+      }
+    }
+  ]
+}

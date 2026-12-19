@@ -8,12 +8,33 @@ sites:
     min_delay_seconds: 2.0
     jitter_seconds: 1.0
     timeout_seconds: 15.0
-    min_expected_records: 20
+    min_expected_records: 500
     cookie_file: null
     params:
-      endpoint_url: "https://poe.ninja/poe2/api/economy/exchange/current/overview"
       league: "Conquerors of Wraeclast"
-      overview_types: ["Currency"]
+      endpoint_url: "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+      stash_endpoint_url: "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
+      exchange_categories:
+        - Currency
+        - Fragments
+        - Abyss
+        - UncutGems
+        - Essences
+        - SoulCores
+        - Idols
+        - Runes
+        - Expedition
+        - Delirium
+        - Breach
+        - Verisium
+        - Forgemarks
+      stash_categories:
+        - UniqueWeapons
+        - UniqueArmours
+        - UniqueAccessories
+        - UniqueFlasks
+        - UniqueCharms
+        - UniqueJewels
 
 # ── 扩站示例（复制本段取消注释即可）──────────────────────
 # _example_site:
